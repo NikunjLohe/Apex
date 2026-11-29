@@ -296,6 +296,7 @@ function AgentDashboard() {
   const [agentData, setAgentData] = useState({
     loading: true,
     policies: [],
+    payments: [],
     customers: [],
     commissions: [],
     profiles: [],
@@ -310,6 +311,7 @@ function AgentDashboard() {
     const istNow = getCurrentIstPeriod()
     Promise.all([
       policiesAPI.listPolicies({ agentId: myId }).catch(() => []),
+      paymentsAPI.listPayments({ agentId: myId }).catch(() => []),
       customersAPI.listCustomers({ enrolledBy: myId }).catch(() => []),
       commissionsAPI.listCommissionLedger({ agentId: myId }).catch(() => []),
       profilesAPI.listProfiles().catch(() => []),
@@ -321,11 +323,12 @@ function AgentDashboard() {
         year: istNow.year,
         autoSync: true,
       }).catch(() => null),
-    ]).then(([policies, customers, commissions, profiles, payouts, promotionRules, mfaRes]) => {
+    ]).then(([policies, payments, customers, commissions, profiles, payouts, promotionRules, mfaRes]) => {
       if (!active) return
       setAgentData({
         loading: false,
         policies: policies || [],
+        payments: payments || [],
         customers: customers || [],
         commissions: (commissions || []).filter(c => c.status !== 'reversed'),
         profiles: profiles || [],
@@ -459,15 +462,16 @@ function AgentDashboard() {
   const mfaProgress = useMemo(() => {
     if (!profile) return null
     if (agentData.mfaRecord) return agentData.mfaRecord
-    const currNow = new Date()
+    const istNow = getCurrentIstPeriod()
     return calculateMonthlyMfaForAgent({
       agent: profile,
       policies: agentData.policies,
-      month: currNow.getMonth() + 1,
-      year: currNow.getFullYear(),
+      payments: agentData.payments,
+      month: istNow.month,
+      year: istNow.year,
       ranksList: config?.RANKS,
     })
-  }, [profile, agentData.mfaRecord, agentData.policies, config])
+  }, [profile, agentData.mfaRecord, agentData.policies, agentData.payments, config])
 
   // ── Promotion Progress ────────────────────────────────────────────────────
   const promoProgress = useMemo(() => {

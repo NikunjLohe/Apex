@@ -11,6 +11,43 @@ import { RANKS as DEFAULT_RANKS } from '../../data/ranks'
 
 const client = adminSupabase || supabase
 
+function parseIstDateParts(dateInput) {
+  if (typeof dateInput === 'string') {
+    const trimmed = dateInput.trim()
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const [y, m, d] = trimmed.split('-').map(Number)
+      return {
+        year: y,
+        month: m,
+        day: d,
+        isoTimestamp: `${trimmed}T00:00:00.000Z`,
+      }
+    }
+  }
+  const dt = dateInput ? new Date(dateInput) : new Date()
+  const safeDt = isNaN(dt.getTime()) ? new Date() : dt
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(safeDt)
+    const [y, m, d] = formatted.split('-').map(Number)
+    if (y && m) {
+      return { year: y, month: m, day: d || 1, isoTimestamp: safeDt.toISOString() }
+    }
+  } catch {
+    // Fallback below
+  }
+  return {
+    year: safeDt.getFullYear(),
+    month: safeDt.getMonth() + 1,
+    day: safeDt.getDate(),
+    isoTimestamp: safeDt.toISOString(),
+  }
+}
+
 function toLedgerInsertRow(entry, paymentId) {
   return {
     agent_id: entry.agentId,
@@ -44,7 +81,7 @@ function toLedgerInsertRow(entry, paymentId) {
  * Generates or reconciles commission_ledger rows for a given payment.
  * Handles multi-year RD progression automatically (Installments 1-12 -> Y1, 13-24 -> Y2, etc.).
  */
-async function syncCommissionsForPayment({
+export async function syncCommissionsForPayment({
   paymentId,
   policy,
   installmentNumber = 1,
@@ -76,8 +113,7 @@ async function syncCommissionsForPayment({
     if (!forceReconcile) return existingRows.length
 
     const hasLockedRows = existingRows.some((r) => r.payout_id || r.status === 'paid' || r.status === 'allocated')
-    const yearAlreadySynced = existingRows.every((r) => Number(r.policy_year) === Number(activePolicyYear))
-    if (hasLockedRows || yearAlreadySynced) {
+    if (hasLockedRows) {
       return existingRows.length
     }
   }
@@ -120,8 +156,7 @@ async function syncCommissionsForPayment({
   if (!baseAgent) return 0
 
   const customerRow = customerRes?.data || {}
-  const dt = paidDate ? new Date(paidDate) : new Date()
-  const safeDt = isNaN(dt.getTime()) ? new Date() : dt
+  const istParts = parseIstDateParts(paidDate)
 
   const entries = calculateCommissions({
     businessAmount: Number(paymentAmount) || 0,
@@ -145,13 +180,18 @@ async function syncCommissionsForPayment({
       id: policy.id,
       number: policy.policy_number || '',
     },
-    monthNum: safeDt.getMonth() + 1,
-    yearNum: safeDt.getFullYear(),
+    monthNum: istParts.month,
+    yearNum: istParts.year,
     installmentNumber,
-    paidDate: safeDt.toISOString(),
+    paidDate: istParts.isoTimestamp,
   })
 
   if (existingRows && existingRows.length > 0) {
+    const yearAlreadySynced = existingRows.every((r) => Number(r.policy_year) === Number(activePolicyYear))
+    const countMatches = existingRows.length === entries.length
+    if (yearAlreadySynced && countMatches) {
+      return existingRows.length
+    }
     const { error: delErr } = await client
       .from('commission_ledger')
       .delete()
@@ -234,6 +274,7 @@ export async function recordPayment(payload) {
     throw new Error('READ-ONLY: Payment creation is strictly disabled in View As Agent mode.')
   }
 
+  const paidDateParts = parseIstDateParts(payload.paidDate)
   const rpcParams = {
     p_policy_id: payload.p_policy_id || payload.policyId || payload.planId,
     p_amount: Number(payload.p_amount ?? payload.amount),
@@ -242,7 +283,7 @@ export async function recordPayment(payload) {
     p_cheque_number: payload.p_cheque_number ?? payload.chequeNumber ?? null,
     p_bank_name: payload.p_bank_name ?? payload.bankName ?? null,
     p_notes: payload.p_notes ?? payload.notes ?? null,
-    p_paid_date: payload.p_paid_date || (payload.paidDate ? new Date(payload.paidDate).toISOString() : new Date().toISOString()),
+    p_paid_date: payload.p_paid_date || paidDateParts.isoTimestamp,
   }
 
   const { data, error } = await supabase.rpc('record_payment_and_commission', rpcParams)
@@ -313,7 +354,8 @@ export async function recordInstallmentPayment(payload) {
   const amount = Number(payload.amount ?? payload.installmentAmount)
   const paymentMode = (payload.paymentMode || 'cash').toLowerCase()
   const transactionRef = payload.transactionRef || payload.transactionId || null
-  const paidDate = payload.paidDate ? new Date(payload.paidDate) : new Date()
+  const paidDateParts = parseIstDateParts(payload.paidDate)
+  const paidDateIso = paidDateParts.isoTimestamp
   const notes = payload.notes || payload.remarks || null
 
   if (!policyId) throw new Error('Policy ID is required.')
@@ -373,8 +415,8 @@ export async function recordInstallmentPayment(payload) {
     payment_mode: paymentMode,
     transaction_ref: transactionRef || (notes ? `NOTE: ${notes}` : null),
     receipt_number: receiptNumber,
-    paid_date: paidDate.toISOString(),
-    due_date: policy.next_due_date || paidDate.toISOString(),
+    paid_date: paidDateIso,
+    due_date: policy.next_due_date || paidDateIso,
     is_late: false,
     days_late: 0,
     status: 'completed',
@@ -444,7 +486,7 @@ export async function recordInstallmentPayment(payload) {
       policy,
       installmentNumber: nextInstallmentNumber,
       paymentAmount: amount,
-      paidDate,
+      paidDate: paidDateIso,
       forceReconcile: false,
     })
   } catch (commErr) {

@@ -119,14 +119,34 @@ export async function syncMonthlyMfaCycle(month, year) {
   }
 }
 
+function getAllocContribKey(a) {
+  if (a?.sourceContributionId) return a.sourceContributionId
+  if (a?.paymentId) return `${a.policyId}::${a.paymentId}`
+  if (a?.installmentNumber) return `${a.policyId}::inst-${a.installmentNumber}`
+  return a?.policyId || null
+}
+
+function findSelfAllocation(selfMap, contrib) {
+  if (!selfMap || !contrib) return null
+  if (contrib.id && selfMap.has(contrib.id)) return selfMap.get(contrib.id)
+  if (contrib.paymentId && selfMap.has(`${contrib.policyId}::${contrib.paymentId}`)) {
+    return selfMap.get(`${contrib.policyId}::${contrib.paymentId}`)
+  }
+  const instKey = `${contrib.policyId}::inst-${contrib.installmentNumber || 1}`
+  if (selfMap.has(instKey)) return selfMap.get(instKey)
+  return selfMap.get(contrib.policyId) || null
+}
+
 function splitAgentAllocations(allocList, agentId) {
-  const selfByPolicyId = new Map()
+  const selfByKey = new Map()
   const cascadingIncoming = []
   const cascadingOutgoing = []
 
   ;(allocList || []).forEach((a) => {
     if (a.allocationType === 'self_own' && a.recipientAgentId === agentId) {
-      selfByPolicyId.set(a.policyId, a)
+      const key = getAllocContribKey(a)
+      if (key) selfByKey.set(key, a)
+      if (a.policyId && !selfByKey.has(a.policyId)) selfByKey.set(a.policyId, a)
     } else if (a.allocationType === 'cascading_from_downline' && a.recipientAgentId === agentId) {
       cascadingIncoming.push(a)
     } else if (a.sourceAgentId === agentId && a.allocationType !== 'self_own') {
@@ -134,7 +154,7 @@ function splitAgentAllocations(allocList, agentId) {
     }
   })
 
-  return { selfByPolicyId, cascadingIncoming, cascadingOutgoing }
+  return { selfByKey, cascadingIncoming, cascadingOutgoing }
 }
 
 /**
@@ -213,10 +233,10 @@ export async function getAgentMfaDashboardData({ agentProfile, month, year, auto
       ? (cascadeRes.data || []).map(normalizeMfaCascadingAllocation)
       : []
 
-    const { selfByPolicyId, cascadingIncoming, cascadingOutgoing } = splitAgentAllocations(allocations, agentId)
+    const { selfByKey, cascadingIncoming, cascadingOutgoing } = splitAgentAllocations(allocations, agentId)
 
     const contributions = rawContribs.map((c) => {
-      const selfAlloc = selfByPolicyId.get(c.policyId)
+      const selfAlloc = findSelfAllocation(selfByKey, c)
       return {
         ...c,
         appliedToSelf: selfAlloc ? selfAlloc.appliedAmount : c.mfaCredit,
@@ -259,6 +279,12 @@ export async function getAgentMfaDashboardData({ agentProfile, month, year, auto
         periodKeys.add(`${d.getFullYear()}-${d.getMonth() + 1}`)
       }
     })
+    ;(payList || []).forEach((pay) => {
+      const d = pay.paidDate ? new Date(pay.paidDate) : (pay.createdAt ? new Date(pay.createdAt) : null)
+      if (d && !isNaN(d.getTime())) {
+        periodKeys.add(`${d.getFullYear()}-${d.getMonth() + 1}`)
+      }
+    })
     const history = Array.from(periodKeys)
       .map((k) => {
         const [y, m] = k.split('-').map(Number)
@@ -289,16 +315,22 @@ export async function getAgentMfaDashboardData({ agentProfile, month, year, auto
 
 function groupAllocations(allocations) {
   const allocationsByPolicy = {}
+  const allocationsByContribution = {}
   const allocationsByAgent = {}
   ;(allocations || []).forEach((a) => {
     if (!allocationsByPolicy[a.policyId]) allocationsByPolicy[a.policyId] = []
     allocationsByPolicy[a.policyId].push(a)
+    const cKey = getAllocContribKey(a)
+    if (cKey) {
+      if (!allocationsByContribution[cKey]) allocationsByContribution[cKey] = []
+      allocationsByContribution[cKey].push(a)
+    }
     if (a.recipientAgentId) {
       if (!allocationsByAgent[a.recipientAgentId]) allocationsByAgent[a.recipientAgentId] = []
       allocationsByAgent[a.recipientAgentId].push(a)
     }
   })
-  return { allocationsByPolicy, allocationsByAgent }
+  return { allocationsByPolicy, allocationsByContribution, allocationsByAgent }
 }
 
 /**
@@ -392,6 +424,7 @@ export async function listAdminMfaCycle({ month, year, autoSync = true }) {
         contribByAgent,
         allocations: batch.allocations,
         allocationsByPolicy: batch.allocationsByPolicy,
+        allocationsByContribution: batch.allocationsByContribution,
         allocationsByAgent: batch.allocationsByAgent,
         hierarchyIssues: batch.hierarchyIssues,
         profiles: profilesList,
@@ -409,17 +442,21 @@ export async function listAdminMfaCycle({ month, year, autoSync = true }) {
     const contributions = (contribRes.data || []).map(normalizeMfaContribution)
     const allocations = (cascadeRes.data || []).map(normalizeMfaCascadingAllocation)
     const hierarchyIssues = (issuesRes.data || []).map(normalizeMfaHierarchyIssue)
-    const { allocationsByPolicy, allocationsByAgent } = groupAllocations(allocations)
+    const { allocationsByPolicy, allocationsByContribution, allocationsByAgent } = groupAllocations(allocations)
 
-    const selfAllocByPolicy = new Map()
+    const selfAllocByKey = new Map()
     allocations.forEach((a) => {
-      if (a.allocationType === 'self_own') selfAllocByPolicy.set(a.policyId, a)
+      if (a.allocationType === 'self_own') {
+        const key = getAllocContribKey(a)
+        if (key) selfAllocByKey.set(key, a)
+        if (a.policyId && !selfAllocByKey.has(a.policyId)) selfAllocByKey.set(a.policyId, a)
+      }
     })
 
     const contribByAgent = {}
     contributions.forEach((c) => {
       if (!contribByAgent[c.agentId]) contribByAgent[c.agentId] = []
-      const selfA = selfAllocByPolicy.get(c.policyId)
+      const selfA = findSelfAllocation(selfAllocByKey, c)
       contribByAgent[c.agentId].push({
         ...c,
         appliedToSelf: selfA ? selfA.appliedAmount : c.mfaCredit,
@@ -442,6 +479,7 @@ export async function listAdminMfaCycle({ month, year, autoSync = true }) {
       contribByAgent,
       allocations,
       allocationsByPolicy,
+      allocationsByContribution,
       allocationsByAgent,
       hierarchyIssues,
       profiles: profilesList,
@@ -495,6 +533,7 @@ export async function listAdminMfaCycle({ month, year, autoSync = true }) {
       contribByAgent,
       allocations: batch.allocations,
       allocationsByPolicy: batch.allocationsByPolicy,
+      allocationsByContribution: batch.allocationsByContribution,
       allocationsByAgent: batch.allocationsByAgent,
       hierarchyIssues: batch.hierarchyIssues,
       profiles: profilesList,
@@ -534,6 +573,10 @@ export async function getAgentMfaHistoryAdmin(agentId, agentProfile = null) {
     const keys = new Set([`${now.getFullYear()}-${now.getMonth() + 1}`])
     ;(polList || []).forEach((p) => {
       const d = p.startDate ? new Date(p.startDate) : null
+      if (d && !isNaN(d.getTime())) keys.add(`${d.getFullYear()}-${d.getMonth() + 1}`)
+    })
+    ;(payList || []).forEach((pay) => {
+      const d = pay.paidDate ? new Date(pay.paidDate) : (pay.createdAt ? new Date(pay.createdAt) : null)
       if (d && !isNaN(d.getTime())) keys.add(`${d.getFullYear()}-${d.getMonth() + 1}`)
     })
     return Array.from(keys)

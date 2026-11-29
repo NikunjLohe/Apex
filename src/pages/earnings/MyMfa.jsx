@@ -521,10 +521,15 @@ export default function MyMfa() {
                   </thead>
                   <tbody>
                     {contributions.map((c) => (
-                      <tr key={c.policyId || c.id}>
+                      <tr key={c.id || `${c.policyId}-${c.installmentNumber || 1}-${c.businessDate}`}>
                         <td className="font-mono font-bold text-gold">{c.policyNumber}</td>
                         <td className="font-semibold text-ink-1">{c.customerName || '—'}</td>
-                        <td className="uppercase font-semibold text-ink-2">{c.planCode || c.planType}</td>
+                        <td className="uppercase font-semibold text-ink-2">
+                          {c.planCode || c.planType}
+                          {(c.planType === 'RD' || String(c.planCode || '').startsWith('RD')) && (
+                            <span className="ml-1 text-[10px] font-mono text-gold-tan">(#{c.installmentNumber || 1})</span>
+                          )}
+                        </td>
                         <td className="font-mono text-ink-2">{c.businessDate ? fmtDate(c.businessDate) : '—'}</td>
                         <td className="text-right font-mono text-ink-1">{formatINR(c.businessAmount)}</td>
                         <td className="text-center text-ink-2">{c.durationYears} Yr</td>
@@ -551,14 +556,14 @@ export default function MyMfa() {
               {/* Mobile Cards (< md) */}
               <div className="md:hidden space-y-3">
                 {contributions.map((c) => (
-                  <div key={c.policyId || c.id} className="p-3.5 rounded-card bg-navy-2/60 border border-navy-4 space-y-2 text-xs">
+                  <div key={c.id || `${c.policyId}-${c.installmentNumber || 1}-${c.businessDate}`} className="p-3.5 rounded-card bg-navy-2/60 border border-navy-4 space-y-2 text-xs">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="font-mono font-bold text-gold block">{c.policyNumber}</span>
                         <span className="text-ink-1 font-semibold">{c.customerName || '—'}</span>
                       </div>
                       <span className="px-2 py-0.5 rounded bg-navy-3 border border-navy-4 font-mono text-[10px] font-bold text-gold-tan">
-                        {c.planCode} &middot; {c.mfaPercentage}%
+                        {c.planCode}{(c.planType === 'RD' || String(c.planCode || '').startsWith('RD')) ? ` · Inst #${c.installmentNumber || 1}` : ''} &middot; {c.mfaPercentage}%
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 pt-1 border-t border-navy-4/50">
@@ -619,7 +624,12 @@ export default function MyMfa() {
                           <span className="font-mono text-[10px] text-gold">{item.sourceAgentCode}</span>
                         </td>
                         <td>
-                          <span className="font-mono font-bold text-gold block">{item.policyNumber}</span>
+                          <span className="font-mono font-bold text-gold block">
+                            {item.policyNumber}
+                            {(item.planType === 'RD' || String(item.planCode || '').startsWith('RD')) && (
+                              <span className="ml-1 text-[10px] font-mono text-gold-tan">(Inst #{item.installmentNumber || 1})</span>
+                            )}
+                          </span>
                           <span className="text-[10px] text-ink-2">
                             By {item.originatingAgentName} ({item.originatingAgentCode})
                           </span>
@@ -654,7 +664,10 @@ export default function MyMfa() {
                         <span className="font-semibold text-ink-1 block">{item.sourceAgentName}</span>
                         <span className="font-mono text-[10px] text-gold">{item.sourceAgentCode}</span>
                       </div>
-                      <span className="font-mono text-[11px] font-bold text-gold">{item.policyNumber}</span>
+                      <span className="font-mono text-[11px] font-bold text-gold">
+                        {item.policyNumber}
+                        {(item.planType === 'RD' || String(item.planCode || '').startsWith('RD')) ? ` (#${item.installmentNumber || 1})` : ''}
+                      </span>
                     </div>
                     <p className="text-[11px] text-ink-2">
                       Origin: {item.originatingAgentName} ({item.originatingAgentCode}) &middot; {item.durationYears}Y ({item.mfaPercentage}%)

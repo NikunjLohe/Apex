@@ -415,9 +415,57 @@ async function main() {
     assert.ok(m6IssueTypes.has('inactive_superior'), 'Inactive superior issue logged')
     assert.ok(m6IssueTypes.has('self_referential_cycle'), 'Self-referential loop issue logged without crashing')
     console.log('✓ 7. Live Postgres edge cases verified (2Y=50%, inactive superior skip, self-loop cycle guard, hierarchy audit log)')
+
+    // Scenario 8: Ephemeral RD multi-installment same-month (2099-03) + next-month (2099-04) trigger check
+    await adminSupabase.from('profiles').update({ status: 'active', sponsor_id: null }).eq('id', adm.id)
+    await adminSupabase.from('profiles').update({ status: 'active', sponsor_id: adm.id }).eq('id', am.id)
+    const { data: rdPol, error: rdErr } = await adminSupabase
+      .from('policies')
+      .insert([{
+        policy_number: `TST-RD-${tag.slice(-5)}`,
+        customer_id: createdCustomerId,
+        agent_id: ao.id,
+        plan_code: 'RD5Y',
+        plan_type: 'RD',
+        policy_year: 5,
+        total_installments: 60,
+        paid_installments: 3,
+        monthly_amount: 40000,
+        fd_amount: 0,
+        total_paid: 120000,
+        status: 'active',
+        start_date: '2099-03-10',
+        maturity_date: '2104-03-10',
+      }])
+      .select()
+      .single()
+    if (rdErr) throw rdErr
+    createdPolicyIds.push(rdPol.id)
+
+    const rdPays = [
+      { policy_id: rdPol.id, customer_id: createdCustomerId, agent_id: ao.id, installment_number: 1, amount: 40000, payment_mode: 'cash', receipt_number: `TRD1-${tag.slice(-5)}`, paid_date: '2099-03-10T10:00:00Z', status: 'completed' },
+      { policy_id: rdPol.id, customer_id: createdCustomerId, agent_id: ao.id, installment_number: 2, amount: 40000, payment_mode: 'cash', receipt_number: `TRD2-${tag.slice(-5)}`, paid_date: '2099-03-20T10:00:00Z', status: 'completed' },
+      { policy_id: rdPol.id, customer_id: createdCustomerId, agent_id: ao.id, installment_number: 3, amount: 40000, payment_mode: 'cash', receipt_number: `TRD3-${tag.slice(-5)}`, paid_date: '2099-04-10T10:00:00Z', status: 'completed' },
+    ]
+    const { error: rdPayErr } = await adminSupabase.from('payments').insert(rdPays)
+    if (rdPayErr) throw rdPayErr
+
+    const [{ data: m3Recs }, { data: m4Recs }] = await Promise.all([
+      adminSupabase.from('agent_mfa_records').select('*').in('agent_id', [ao.id, am.id]).eq('month', 3).eq('year', 2099),
+      adminSupabase.from('agent_mfa_records').select('*').in('agent_id', [ao.id, am.id]).eq('month', 4).eq('year', 2099),
+    ])
+    const m3Map = Object.fromEntries((m3Recs || []).map((r) => [r.agent_id, r]))
+    const m4Map = Object.fromEntries((m4Recs || []).map((r) => [r.agent_id, r]))
+    assert.equal(Number(m3Map[ao.id]?.own_business_total || 0), 80000, 'Both March RD installments must count in March')
+    assert.equal(Number(m3Map[ao.id]?.own_mfa_credit_applied || 0), 50000)
+    assert.equal(Number(m3Map[am.id]?.cascading_mfa_credit_received || 0), 30000, 'Second same-month RD installment cascades excess cleanly')
+    assert.equal(Number(m4Map[ao.id]?.own_business_total || 0), 40000, 'April RD installment must count in April')
+    assert.equal(Number(m4Map[ao.id]?.own_mfa_credit_applied || 0), 40000)
+    console.log('✓ 8. Live Postgres triggers verified RD same-month multi-installment + cross-month installment MFA & cascade')
   } finally {
     console.log('Cleaning up ephemeral test records...')
     for (const pid of createdPolicyIds) {
+      await adminSupabase.from('commission_ledger').delete().eq('policy_id', pid)
       await adminSupabase.from('mfa_hierarchy_issues').delete().eq('policy_id', pid)
       await adminSupabase.from('payments').delete().eq('policy_id', pid)
       await adminSupabase.from('policies').delete().eq('id', pid)

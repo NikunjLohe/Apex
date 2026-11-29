@@ -7,7 +7,7 @@ import { isPension, isRD, getActivePolicyYear } from '../data/compensation.js'
  * Computes commissions based strictly on the Commission Master.
  * Traverses the sponsor hierarchy to apply Full Rank Compression.
  * 
- * @param {number} businessAmount - The base amount for calculation (RD: monthly * 12, FD: totalAmount)
+ * @param {number} businessAmount - The base amount for calculation (RD: paid installment amount, FD/PENS: deposit amount)
  * @param {object} plan - { planCode, planType, policyYear }
  * @param {object} baseAgent - The direct agent { id, name, rank, sponsorCode, referredBy }
  * @param {object} usersMap - A mapping of userId -> userObject for traversing `referredBy`

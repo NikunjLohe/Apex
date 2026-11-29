@@ -82,6 +82,7 @@ export default function MfaManagement() {
     contribByAgent: {},
     allocations: [],
     allocationsByPolicy: {},
+    allocationsByContribution: {},
     allocationsByAgent: {},
     hierarchyIssues: [],
     profiles: [],
@@ -215,10 +216,11 @@ export default function MfaManagement() {
     [cycle.records, subtreeIds, rankFilter, statusFilter, search]
   )
 
-  // Policy-level Cascading Traces built & filtered consistently with active UI filters
+  // Policy/Installment-level Cascading Traces built & filtered consistently with active UI filters
   const policyTraces = useMemo(
     () =>
       filterPolicyTracesForView({
+        allocationsByContribution: cycle.allocationsByContribution,
         allocationsByPolicy: cycle.allocationsByPolicy,
         records: cycle.records,
         subtreeIds,
@@ -226,7 +228,7 @@ export default function MfaManagement() {
         statusFilter,
         search,
       }),
-    [cycle.allocationsByPolicy, cycle.records, subtreeIds, rankFilter, statusFilter, search]
+    [cycle.allocationsByContribution, cycle.allocationsByPolicy, cycle.records, subtreeIds, rankFilter, statusFilter, search]
   )
 
   const rankSummary = useMemo(() => {
@@ -248,7 +250,7 @@ export default function MfaManagement() {
 
   const selectedPolicyTrace = useMemo(() => {
     if (!selectedPolicyTraceId) return null
-    return policyTraces.find((t) => t.policyId === selectedPolicyTraceId) || null
+    return policyTraces.find((t) => (t.traceKey || t.policyId) === selectedPolicyTraceId) || null
   }, [policyTraces, selectedPolicyTraceId])
 
   const selectedAgentAllocations = useMemo(() => {
@@ -701,14 +703,16 @@ export default function MfaManagement() {
 
           {policyTraces.length > 0 ? (
             <div className="space-y-3">
-              {policyTraces.map((trace) => (
-                <div key={trace.policyId} className="p-3.5 sm:p-4 rounded-card bg-navy-2/50 border border-navy-4 space-y-3">
+              {policyTraces.map((trace) => {
+                const tKey = trace.traceKey || trace.sourceContributionId || trace.policyId
+                return (
+                <div key={tKey} className="p-3.5 sm:p-4 rounded-card bg-navy-2/50 border border-navy-4 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold text-gold text-sm">{trace.policyNumber}</span>
                         <span className="px-2 py-0.5 rounded bg-navy-3 border border-navy-4 font-mono text-[10px] font-bold text-ink-1">
-                          {trace.planCode} &middot; {trace.durationYears}Y ({trace.mfaPercentage}%)
+                          {trace.planCode}{trace.planType === 'RD' || String(trace.planCode || '').startsWith('RD') ? ` · Inst #${trace.installmentNumber || 1}` : ''} &middot; {trace.durationYears}Y ({trace.mfaPercentage}%)
                         </span>
                         <span className="text-[11px] font-mono text-ink-2">
                           {trace.businessDate ? fmtDate(trace.businessDate) : '—'}
@@ -723,7 +727,7 @@ export default function MfaManagement() {
 
                     <button
                       type="button"
-                      onClick={() => setSelectedPolicyTraceId(trace.policyId)}
+                      onClick={() => setSelectedPolicyTraceId(tKey)}
                       className="btn-ghost border border-gold-1/40 text-gold text-xs py-1 px-3"
                     >
                       Trace Steps ({trace.steps.length})
@@ -757,7 +761,8 @@ export default function MfaManagement() {
                     ))}
                   </div>
                 </div>
-              ))}
+                )
+              })}
             </div>
           ) : (
             <EmptyState
@@ -943,10 +948,15 @@ export default function MfaManagement() {
                     </thead>
                     <tbody>
                       {(cycle.contribByAgent?.[selectedAgentRecord.agentId] || []).map((c) => (
-                        <tr key={c.policyId || c.id}>
+                        <tr key={c.id || `${c.policyId}-${c.installmentNumber || 1}-${c.businessDate}`}>
                           <td className="font-mono font-bold text-gold">{c.policyNumber}</td>
                           <td className="font-semibold text-ink-1">{c.customerName || '—'}</td>
-                          <td className="uppercase text-ink-2">{c.planCode}</td>
+                          <td className="uppercase text-ink-2">
+                            {c.planCode}
+                            {(c.planType === 'RD' || String(c.planCode || '').startsWith('RD')) && (
+                              <span className="ml-1 text-[10px] font-mono text-gold-tan">(#{c.installmentNumber || 1})</span>
+                            )}
+                          </td>
                           <td className="font-mono text-ink-2">{c.businessDate ? fmtDate(c.businessDate) : '—'}</td>
                           <td className="text-right font-mono text-ink-1">{formatINR(c.businessAmount)}</td>
                           <td className="text-center font-mono text-gold-tan font-bold">{c.mfaPercentage}%</td>
@@ -1069,6 +1079,9 @@ export default function MfaManagement() {
               <div>
                 <h3 className="font-serif text-lg font-bold text-ink-1">
                   Policy Cascade Trace &mdash; <span className="text-gold font-mono">{selectedPolicyTrace.policyNumber}</span>
+                  {(selectedPolicyTrace.planType === 'RD' || String(selectedPolicyTrace.planCode || '').startsWith('RD')) && (
+                    <span className="ml-2 text-xs font-mono text-gold-tan">(Inst #{selectedPolicyTrace.installmentNumber || 1})</span>
+                  )}
                 </h3>
                 <p className="text-xs text-ink-2 mt-0.5">
                   Origin: <strong>{selectedPolicyTrace.originatingAgentName}</strong> ({selectedPolicyTrace.originatingAgentCode})

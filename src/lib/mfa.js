@@ -45,21 +45,20 @@ export function mergePromotionRules(customRules = {}) {
  * - RD: initial/monthly installment amount (e.g. ₹1,000/mo RD -> ₹1,000; NOT x12)
  * - FD / Pension: lump-sum deposit amount
  */
-export function getPolicyMfaBusinessAmount(policy, firstPayment = null) {
+export function getPolicyMfaBusinessAmount(policy, payment = null) {
   if (!policy) return 0
   const code = policy.planCode || policy.type || ''
   const planType = policy.planType || ''
+  const payAmt = Number(payment?.amount || 0)
   if (isRD(code, planType)) {
+    if (payAmt > 0) return payAmt
     const monthly = Number(policy.monthlyAmount ?? policy.installmentAmount ?? 0)
     if (monthly > 0) return monthly
-    const payAmt = Number(firstPayment?.amount || 0)
-    if (payAmt > 0) return payAmt
     return Number(policy.totalPaid || 0)
   }
+  if (payAmt > 0) return payAmt
   const fd = Number(policy.fdAmount || 0)
   if (fd > 0) return fd
-  const payAmt = Number(firstPayment?.amount || 0)
-  if (payAmt > 0) return payAmt
   return Number(policy.totalPaid || policy.totalAmount || 0)
 }
 
@@ -69,12 +68,31 @@ export function getMfaPercentageForDuration(durationYears) {
 
 function parseMonthYear(dateInput) {
   if (!dateInput) return null
-  if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dateInput)) {
-    const [y, m] = dateInput.slice(0, 7).split('-').map(Number)
-    if (y && m) return { month: m, year: y, dateStr: dateInput.slice(0, 10) }
+  if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput.trim())) {
+    const trimmed = dateInput.trim()
+    const [y, m] = trimmed.slice(0, 7).split('-').map(Number)
+    if (y && m) return { month: m, year: y, dateStr: trimmed }
   }
   const d = dateInput?.toDate ? dateInput.toDate() : new Date(dateInput)
-  if (isNaN(d.getTime())) return null
+  if (isNaN(d.getTime())) {
+    if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dateInput)) {
+      const [y, m] = dateInput.slice(0, 7).split('-').map(Number)
+      if (y && m) return { month: m, year: y, dateStr: dateInput.slice(0, 10) }
+    }
+    return null
+  }
+  try {
+    const dateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d)
+    const [y, m] = dateStr.split('-').map(Number)
+    if (y && m) return { month: m, year: y, dateStr }
+  } catch {
+    // Fallback if Intl timezone support is unavailable
+  }
   return {
     month: d.getMonth() + 1,
     year: d.getFullYear(),
@@ -148,30 +166,32 @@ function isAdminUser(agent) {
   )
 }
 
-function buildFirstPaymentMap(payments) {
-  const firstPaymentByPolicy = new Map()
+function buildCompletedPaymentsMap(payments) {
+  const paymentsByPolicy = new Map()
   if (Array.isArray(payments)) {
     const sorted = [...payments]
       .filter((pay) => String(pay?.status || 'completed').toLowerCase() === 'completed')
       .sort((a, b) => {
         const instDiff = (Number(a.installmentNumber || a.installment_number || 1) - Number(b.installmentNumber || b.installment_number || 1))
         if (instDiff !== 0) return instDiff
-        return String(a.paidDate || a.paid_date || a.createdAt || a.created_at || '')
+        const dateDiff = String(a.paidDate || a.paid_date || a.createdAt || a.created_at || '')
           .localeCompare(String(b.paidDate || b.paid_date || b.createdAt || b.created_at || ''))
+        if (dateDiff !== 0) return dateDiff
+        return String(a.id || '').localeCompare(String(b.id || ''))
       })
     sorted.forEach((pay) => {
       const pid = pay.policyId || pay.policy_id
-      if (pid && !firstPaymentByPolicy.has(pid)) {
-        firstPaymentByPolicy.set(pid, pay)
-      }
+      if (!pid) return
+      if (!paymentsByPolicy.has(pid)) paymentsByPolicy.set(pid, [])
+      paymentsByPolicy.get(pid).push(pay)
     })
   }
-  return firstPaymentByPolicy
+  return paymentsByPolicy
 }
 
 function extractQualifyingMonthContributions({
   policies,
-  firstPaymentByPolicy,
+  paymentsByPolicy,
   targetMonth,
   targetYear,
   isEligibleAgentFn,
@@ -189,32 +209,75 @@ function extractQualifyingMonthContributions({
     const statusStr = String(p.status || 'active').toLowerCase()
     if (statusStr !== 'active' && statusStr !== 'matured') return
 
-    const firstPay = firstPaymentByPolicy.get(p.id) || null
+    const durationYears = getPolicyTermYears(p)
+    const mfaPercentage = getMfaPercentageForDuration(durationYears)
+    const planCode = String(p.planCode || p.plan_code || p.type || '').toUpperCase()
+    const planType = String(p.planType || p.plan_type || (isRD(p.planCode || p.type, p.planType) ? 'RD' : 'FD')).toUpperCase()
+    const policyNumber = p.policyNumber || p.policy_number || p.planAccountNumber || p.id
+    const policyCreatedAt = String(p.createdAt || p.created_at || '')
+
+    const completedPays = paymentsByPolicy?.get(p.id) || []
+    if (completedPays.length > 0) {
+      completedPays.forEach((pay) => {
+        const bizDate = parseMonthYear(pay.paidDate || pay.paid_date || p.startDate || p.start_date || p.createdAt || p.created_at)
+        if (!bizDate || bizDate.month !== targetMonth || bizDate.year !== targetYear) return
+
+        const businessAmount = round2(getPolicyMfaBusinessAmount(p, pay))
+        if (businessAmount <= 0) return
+
+        const installmentNumber = Math.max(1, Number(pay.installmentNumber || pay.installment_number || 1))
+        const mfaCredit = round2((businessAmount * mfaPercentage) / 100)
+        const paymentId = pay.id || null
+
+        contribs.push({
+          id: paymentId || `${p.id}::inst-${installmentNumber}`,
+          policyId: p.id,
+          paymentId,
+          installmentNumber,
+          policyNumber,
+          policyCreatedAt: policyCreatedAt || bizDate.dateStr,
+          agentId,
+          customerId: p.customerId || p.customer_id || null,
+          customerName: p.customerName || p.customers?.name || '—',
+          planCode,
+          planType,
+          durationYears,
+          businessDate: bizDate.dateStr,
+          month: targetMonth,
+          year: targetYear,
+          businessAmount,
+          mfaPercentage,
+          mfaCredit,
+        })
+      })
+      return
+    }
+
+    // Legacy fallback when no explicit payment rows exist
     const hasValidPayment =
-      Boolean(firstPay) ||
       Number(p.paidInstallments ?? p.paid_installments ?? 0) >= 1 ||
       Number(p.totalPaid ?? p.total_paid ?? 0) > 0
     if (!hasValidPayment) return
 
-    const bizDate = parseMonthYear(firstPay?.paidDate || firstPay?.paid_date || p.startDate || p.start_date || p.createdAt || p.created_at)
+    const bizDate = parseMonthYear(p.startDate || p.start_date || p.createdAt || p.created_at)
     if (!bizDate || bizDate.month !== targetMonth || bizDate.year !== targetYear) return
 
-    const businessAmount = round2(getPolicyMfaBusinessAmount(p, firstPay))
+    const businessAmount = round2(getPolicyMfaBusinessAmount(p, null))
     if (businessAmount <= 0) return
 
-    const durationYears = getPolicyTermYears(p)
-    const mfaPercentage = getMfaPercentageForDuration(durationYears)
     const mfaCredit = round2((businessAmount * mfaPercentage) / 100)
-
     contribs.push({
+      id: `${p.id}::nopay`,
       policyId: p.id,
-      policyNumber: p.policyNumber || p.policy_number || p.planAccountNumber || p.id,
-      policyCreatedAt: String(p.createdAt || p.created_at || bizDate.dateStr || ''),
+      paymentId: null,
+      installmentNumber: 1,
+      policyNumber,
+      policyCreatedAt: policyCreatedAt || bizDate.dateStr,
       agentId,
       customerId: p.customerId || p.customer_id || null,
       customerName: p.customerName || p.customers?.name || '—',
-      planCode: String(p.planCode || p.plan_code || p.type || '').toUpperCase(),
-      planType: String(p.planType || p.plan_type || (isRD(p.planCode || p.type, p.planType) ? 'RD' : 'FD')).toUpperCase(),
+      planCode,
+      planType,
       durationYears,
       businessDate: bizDate.dateStr,
       month: targetMonth,
@@ -229,11 +292,15 @@ function extractQualifyingMonthContributions({
 }
 
 function buildBaseAllocStep(c, originState, sourceInfo, seq, path, extra = {}) {
+  const contribKey = c.id || `${c.policyId}::inst-${c.installmentNumber || 1}`
   return {
-    id: `${c.policyId}-seq-${seq}`,
+    id: `${contribKey}-seq-${seq}`,
     month: c.month,
     year: c.year,
     policyId: c.policyId,
+    sourceContributionId: c.id || null,
+    paymentId: c.paymentId || null,
+    installmentNumber: Number(c.installmentNumber || 1),
     policyNumber: c.policyNumber,
     businessDate: c.businessDate,
     planCode: c.planCode,
@@ -406,11 +473,11 @@ export function calculateMonthlyMfaBatch({
     }
   })
 
-  // Collect qualifying policies in (month, year) deterministically sorted chronologically
-  const firstPaymentByPolicy = buildFirstPaymentMap(payments)
+  // Collect qualifying payment installments in (month, year) deterministically sorted chronologically
+  const paymentsByPolicy = buildCompletedPaymentsMap(payments)
   const qualifyingContribs = extractQualifyingMonthContributions({
     policies,
-    firstPaymentByPolicy,
+    paymentsByPolicy,
     targetMonth,
     targetYear,
     isEligibleAgentFn: (aid) => {
@@ -424,11 +491,16 @@ export function calculateMonthlyMfaBatch({
     if (dateCmp !== 0) return dateCmp
     const createdCmp = String(a.policyCreatedAt).localeCompare(String(b.policyCreatedAt))
     if (createdCmp !== 0) return createdCmp
-    return String(a.policyId).localeCompare(String(b.policyId))
+    const instCmp = (Number(a.installmentNumber) || 1) - (Number(b.installmentNumber) || 1)
+    if (instCmp !== 0) return instCmp
+    const polCmp = String(a.policyId).localeCompare(String(b.policyId))
+    if (polCmp !== 0) return polCmp
+    return String(a.paymentId || '').localeCompare(String(b.paymentId || ''))
   })
 
   const allocations = []
   const allocationsByPolicy = {}
+  const allocationsByContribution = {}
   const allocationsByAgent = {}
   const hierarchyIssues = []
   const MAX_DEPTH = 30
@@ -437,6 +509,9 @@ export function calculateMonthlyMfaBatch({
     allocations.push(alloc)
     if (!allocationsByPolicy[alloc.policyId]) allocationsByPolicy[alloc.policyId] = []
     allocationsByPolicy[alloc.policyId].push(alloc)
+    const contribKey = alloc.sourceContributionId || (alloc.paymentId ? `${alloc.policyId}::${alloc.paymentId}` : `${alloc.policyId}::inst-${alloc.installmentNumber || 1}`)
+    if (!allocationsByContribution[contribKey]) allocationsByContribution[contribKey] = []
+    allocationsByContribution[contribKey].push(alloc)
     if (alloc.recipientAgentId) {
       if (!allocationsByAgent[alloc.recipientAgentId]) allocationsByAgent[alloc.recipientAgentId] = []
       allocationsByAgent[alloc.recipientAgentId].push(alloc)
@@ -485,11 +560,15 @@ export function calculateMonthlyMfaBatch({
       },
     ]
 
+    const contribKey = c.id || `${c.policyId}::inst-${c.installmentNumber || 1}`
     pushAlloc({
-      id: `${c.policyId}-seq-${seq}`,
+      id: `${contribKey}-seq-${seq}`,
       month: targetMonth,
       year: targetYear,
       policyId: c.policyId,
+      sourceContributionId: c.id || null,
+      paymentId: c.paymentId || null,
+      installmentNumber: Number(c.installmentNumber || 1),
       policyNumber: c.policyNumber,
       businessDate: c.businessDate,
       planCode: c.planCode,
@@ -717,29 +796,10 @@ export function calculateMonthlyMfaBatch({
         excessUp: nextExcess,
       })
 
-      const stepAlloc = {
-        id: `${c.policyId}-seq-${seq}`,
-        month: targetMonth,
-        year: targetYear,
-        policyId: c.policyId,
-        policyNumber: c.policyNumber,
-        businessDate: c.businessDate,
-        planCode: c.planCode,
-        planType: c.planType,
-        durationYears: c.durationYears,
-        originalBusinessAmount: c.businessAmount,
-        mfaPercentage: c.mfaPercentage,
-        originatingMfaCredit: c.mfaCredit,
-        originatingAgentId: originState.agentId,
-        originatingAgentName: originState.agentName,
-        originatingAgentCode: originState.sponsorCode,
-        sourceAgentId: currId,
-        sourceAgentName: currName,
-        sourceAgentCode: currCode,
+      const stepAlloc = buildBaseAllocStep(c, originState, { id: currId, name: currName, code: currCode }, seq, path, {
         recipientAgentId: supState.agentId,
         recipientAgentName: supState.agentName,
         recipientAgentCode: supState.sponsorCode,
-        allocationSequence: seq,
         allocationType: allocType,
         incomingCredit: remaining,
         appliedAmount: applySup,
@@ -751,8 +811,7 @@ export function calculateMonthlyMfaBatch({
         recipientTargetSnapshot: supState.mfaTarget,
         recipientRewardSnapshot: supState.mfaReward,
         reportingSponsorIdSnapshot: supState.sponsorId,
-        hierarchyPath: [...path],
-      }
+      })
 
       pushAlloc(stepAlloc)
       if (currState) currState.cascadingOutgoing.push(stepAlloc)
@@ -793,7 +852,11 @@ export function calculateMonthlyMfaBatch({
       row.status = 'not_applicable'
     }
 
-    row.contributions.sort((a, b) => b.businessDate.localeCompare(a.businessDate))
+    row.contributions.sort((a, b) => {
+      const dateCmp = String(b.businessDate).localeCompare(String(a.businessDate))
+      if (dateCmp !== 0) return dateCmp
+      return (Number(b.installmentNumber) || 1) - (Number(a.installmentNumber) || 1)
+    })
     byAgentId[row.agentId] = row
     records.push(row)
     if (row.isQualified) {
@@ -817,6 +880,7 @@ export function calculateMonthlyMfaBatch({
     records,
     allocations,
     allocationsByPolicy,
+    allocationsByContribution,
     allocationsByAgent,
     hierarchyIssues,
     totalTracked: trackedCount,
@@ -872,12 +936,12 @@ export function calculateMonthlyMfaForAgent({
   const slab = resolveSlabForAgent(agent, snapshot, ranksList)
   const targetMonth = Number(month)
   const targetYear = Number(year)
-  const firstPaymentByPolicy = buildFirstPaymentMap(payments)
+  const paymentsByPolicy = buildCompletedPaymentsMap(payments)
 
   const contributions = agentId && !isAdminAccount
     ? extractQualifyingMonthContributions({
         policies,
-        firstPaymentByPolicy,
+        paymentsByPolicy,
         targetMonth,
         targetYear,
         isEligibleAgentFn: (aid) => aid === agentId,
@@ -1078,9 +1142,10 @@ export function filterMfaRecordsForView({
 }
 
 /**
- * Build and filter policy-level cascading traces consistently with active UI filters.
+ * Build and filter policy/installment-level cascading traces consistently with active UI filters.
  */
 export function filterPolicyTracesForView({
+  allocationsByContribution = null,
   allocationsByPolicy = {},
   records = [],
   subtreeIds = null,
@@ -1099,8 +1164,26 @@ export function filterPolicyTracesForView({
   })
   const allowedStructuralIds = new Set(structuralRecs.map((r) => r.agentId))
 
-  return Object.entries(allocationsByPolicy || {})
-    .map(([policyId, steps]) => {
+  let groupedEntries = []
+  if (allocationsByContribution && Object.keys(allocationsByContribution).length > 0) {
+    groupedEntries = Object.entries(allocationsByContribution)
+  } else {
+    const fallbackGroups = {}
+    Object.entries(allocationsByPolicy || {}).forEach(([policyId, steps]) => {
+      const stepList = steps || []
+      stepList.forEach((s) => {
+        const contribKey =
+          s.sourceContributionId ||
+          (s.paymentId ? `${policyId}::${s.paymentId}` : `${policyId}::inst-${s.installmentNumber || 1}`)
+        if (!fallbackGroups[contribKey]) fallbackGroups[contribKey] = []
+        fallbackGroups[contribKey].push(s)
+      })
+    })
+    groupedEntries = Object.entries(fallbackGroups)
+  }
+
+  return groupedEntries
+    .map(([traceKey, steps]) => {
       const ordered = [...(steps || [])].sort((a, b) => a.allocationSequence - b.allocationSequence)
       const first = ordered[0]
       if (!first) return null
@@ -1114,10 +1197,15 @@ export function filterPolicyTracesForView({
       const cascadeHops = ordered.filter((s) => s.allocationType !== 'self_own')
 
       return {
-        policyId,
+        traceKey,
+        policyId: first.policyId,
+        sourceContributionId: first.sourceContributionId || null,
+        paymentId: first.paymentId || null,
+        installmentNumber: Number(first.installmentNumber || 1),
         policyNumber: first.policyNumber,
         businessDate: first.businessDate,
         planCode: first.planCode,
+        planType: first.planType,
         durationYears: first.durationYears,
         mfaPercentage: first.mfaPercentage,
         originalBusinessAmount: first.originalBusinessAmount,
@@ -1162,7 +1250,9 @@ export function filterPolicyTracesForView({
     .sort((a, b) => {
       const dateCmp = String(b.businessDate).localeCompare(String(a.businessDate))
       if (dateCmp !== 0) return dateCmp
-      return String(a.policyNumber || '').localeCompare(String(b.policyNumber || ''))
+      const polCmp = String(a.policyNumber || '').localeCompare(String(b.policyNumber || ''))
+      if (polCmp !== 0) return polCmp
+      return (Number(b.installmentNumber) || 1) - (Number(a.installmentNumber) || 1)
     })
 }
 
@@ -1205,6 +1295,7 @@ export function buildMfaExcelSheetsData({
         'Agent Code': r.sponsorCode || '—',
         'Agent Name': r.agentName || '—',
         'Policy Number': c.policyNumber,
+        'Installment': `#${c.installmentNumber || 1}`,
         'Customer Name': c.customerName || '—',
         'Plan': c.planCode,
         'Duration (Years)': c.durationYears,
@@ -1221,6 +1312,7 @@ export function buildMfaExcelSheetsData({
   const filteredAllocations = (filteredPolicyTraces || []).flatMap((t) => t.steps || [])
   const cascadeRows = filteredAllocations.map((a) => ({
     'Policy Number': a.policyNumber,
+    'Installment': `#${a.installmentNumber || 1}`,
     'Business Date': a.businessDate,
     'Step #': a.allocationSequence,
     'Allocation Type': allocationLabels[a.allocationType] || a.allocationType,
