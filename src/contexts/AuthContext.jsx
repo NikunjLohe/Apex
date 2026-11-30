@@ -1,7 +1,7 @@
 // ============================================================================
 // AuthContext — Supabase session, profile stream, role/permission state, auth actions.
 // ============================================================================
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase/client'
 import { getProfile } from '../lib/supabase/profiles'
 import { getAdminSession, startViewAsAgent as dalStartViewAs, exitViewAsAgent as dalExitViewAs } from '../lib/supabase/adminSessions'
@@ -9,12 +9,44 @@ import { logAuditEvent } from '../lib/supabase/audit'
 
 const AuthContext = createContext(null)
 
+function isActiveAdminSession(sess) {
+  const viewingAsId = sess?.viewing_as_id || sess?.viewingAs
+  if (!sess || sess.is_read_only === false || !viewingAsId) return false
+  if (sess.expires_at) {
+    const exp = new Date(sess.expires_at).getTime()
+    if (!Number.isNaN(exp) && exp <= Date.now()) return false
+  }
+  return true
+}
+
+function syncImpersonationStorage(sess) {
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    if (isActiveAdminSession(sess)) {
+      sessionStorage.setItem(
+        'apex_impersonation',
+        JSON.stringify({
+          active: true,
+          is_read_only: true,
+          viewing_as_id: sess.viewing_as_id || sess.viewingAs,
+          session_id: sess.session_id || sess.sessionId || null,
+        })
+      )
+    } else {
+      sessionStorage.removeItem('apex_impersonation')
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null)
   const [user, setUser] = useState(null) // supabase auth user
   const [realProfile, setRealProfile] = useState(null) // public.profiles row
   const [adminSession, setAdminSession] = useState(null) // public.admin_sessions row
   const [targetProfile, setTargetProfile] = useState(null) // public.profiles row for viewingAs
+  const targetProfileRef = useRef(null)
   
   const [authLoading, setAuthLoading] = useState(true)
   const [profileLoading, setProfileLoading] = useState(false)
@@ -56,10 +88,13 @@ export function AuthProvider({ children }) {
       setRealProfile(prof)
 
       const sess = await getAdminSession(userId).catch(() => null)
-      setAdminSession(sess)
+      const activeSess = isActiveAdminSession(sess) ? sess : null
+      syncImpersonationStorage(activeSess)
+      setAdminSession(activeSess)
     } catch (err) {
       console.error('[AuthContext] Profile load failed:', err)
       setRealProfile(null)
+      syncImpersonationStorage(null)
       setAdminSession(null)
     } finally {
       setProfileLoading(false)
@@ -70,7 +105,10 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     if (!user) {
       setRealProfile(null)
+      syncImpersonationStorage(null)
       setAdminSession(null)
+      targetProfileRef.current = null
+      setTargetProfile(null)
       setProfileLoading(false)
       return undefined
     }
@@ -112,21 +150,35 @@ export function AuthProvider({ children }) {
   // 3. Fetch Target Profile if impersonating (View As Agent)
   useEffect(() => {
     const viewingAsId = adminSession?.viewing_as_id || adminSession?.viewingAs
-    if (!viewingAsId || adminSession?.is_read_only === false) {
+    if (!isActiveAdminSession(adminSession)) {
+      syncImpersonationStorage(null)
+      targetProfileRef.current = null
       setTargetProfile(null)
       setTargetLoading(false)
       return undefined
     }
-    
+
+    syncImpersonationStorage(adminSession)
+    if (targetProfileRef.current?.id === viewingAsId) {
+      setTargetLoading(false)
+      return undefined
+    }
+
+    let cancelled = false
     setTargetLoading(true)
     getProfile(viewingAsId).then(p => {
+      if (cancelled) return
+      targetProfileRef.current = p
       setTargetProfile(p)
       setTargetLoading(false)
     }).catch(err => {
+      if (cancelled) return
       console.error('[AuthContext] Target profile load failed:', err)
+      targetProfileRef.current = null
       setTargetProfile(null)
       setTargetLoading(false)
     })
+    return () => { cancelled = true }
   }, [adminSession])
 
   const loginWithEmail = useCallback(async (email, password) => {
@@ -141,6 +193,8 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     const { error } = await supabase.auth.signOut()
     if (error) console.error('[AuthContext] SignOut error:', error)
+    syncImpersonationStorage(null)
+    targetProfileRef.current = null
     setUser(null)
     setSession(null)
     setRealProfile(null)
@@ -149,7 +203,7 @@ export function AuthProvider({ children }) {
   }, [])
 
   // --- View As Agent Implementations ---
-  const isViewingAs = Boolean(adminSession?.is_read_only && (adminSession?.viewing_as_id || adminSession?.viewingAs) && targetProfile)
+  const isViewingAs = Boolean(isActiveAdminSession(adminSession) && targetProfile)
   const profile = isViewingAs ? { ...targetProfile, mustChangePassword: false } : realProfile
   
   // For permission calculations, use the effective profile
@@ -161,8 +215,17 @@ export function AuthProvider({ children }) {
     const targetId = targetAgent.id || targetAgent.uid
     const sessionId = `imp_${Date.now()}_${Math.random().toString(36).substring(2,9)}`
     
-    await dalStartViewAs(user.id, targetId, sessionId)
-    const updatedSess = await getAdminSession(user.id).catch(() => null)
+    const insertedSess = await dalStartViewAs(user.id, targetId, sessionId)
+    const updatedSess = insertedSess || await getAdminSession(user.id).catch(() => null) || {
+      admin_id: user.id,
+      viewing_as_id: targetId,
+      is_read_only: true,
+      session_id: sessionId,
+    }
+    const resolvedTarget = await getProfile(targetId).catch(() => targetAgent)
+    syncImpersonationStorage(updatedSess)
+    targetProfileRef.current = resolvedTarget
+    setTargetProfile(resolvedTarget)
     setAdminSession(updatedSess)
 
     // Write Audit Log
@@ -203,6 +266,8 @@ export function AuthProvider({ children }) {
     }
 
     await dalExitViewAs(user.id)
+    syncImpersonationStorage(null)
+    targetProfileRef.current = null
     setAdminSession(null)
     setTargetProfile(null)
   }, [user, adminSession, targetProfile])

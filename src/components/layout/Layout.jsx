@@ -73,8 +73,8 @@ export default function Layout() {
   }, [drawer])
 
   const handleExitView = async () => {
+    navigate('/dashboard', { replace: true })
     await stopViewingAs()
-    navigate('/dashboard')
   }
 
   return (

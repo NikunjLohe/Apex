@@ -1352,7 +1352,7 @@ export default function MemberDetail() {
                     await startViewingAs(m)
                     toast.success(`Now viewing as ${m.name}`)
                     setViewAsModalOpen(false)
-                    navigate('/portal/overview')
+                    navigate('/dashboard')
                   } catch (err) {
                     toast.error(`Failed to start session: ${err.message}`)
                   }

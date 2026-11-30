@@ -163,6 +163,7 @@ export default function App() {
             {/* App (protected, with chrome) */}
             <Route element={<Protected><Layout /></Protected>}>
               <Route path="/dashboard" element={<Dashboard />} />
+              <Route path="/portal/overview" element={<Navigate to="/dashboard" replace />} />
               <Route path="/my-profile" element={<MyProfile />} />
 
               {/* Customers */}
