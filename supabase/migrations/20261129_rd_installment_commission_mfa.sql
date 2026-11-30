@@ -52,15 +52,17 @@ SET
     payment_id = fp.id,
     installment_number = GREATEST(1, COALESCE(fp.installment_number, 1)),
     updated_at = now()
-FROM LATERAL (
-    SELECT pay.id, pay.installment_number
+FROM (
+    SELECT DISTINCT ON (pay.policy_id)
+        pay.policy_id,
+        pay.id,
+        pay.installment_number
     FROM public.payments pay
-    WHERE pay.policy_id = c.policy_id
-      AND LOWER(COALESCE(pay.status::TEXT, 'completed')) = 'completed'
-    ORDER BY pay.installment_number ASC, pay.paid_date ASC, pay.created_at ASC
-    LIMIT 1
+    WHERE LOWER(COALESCE(pay.status::TEXT, 'completed')) = 'completed'
+    ORDER BY pay.policy_id, pay.installment_number ASC, pay.paid_date ASC, pay.created_at ASC
 ) fp
-WHERE c.payment_id IS NULL
+WHERE c.policy_id = fp.policy_id
+  AND c.payment_id IS NULL
   AND NOT public.is_mfa_period_closed_or_locked(c.month, c.year)
   AND NOT EXISTS (
       SELECT 1
