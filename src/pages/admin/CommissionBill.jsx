@@ -49,9 +49,10 @@ export default function CommissionBill() {
         if (payout) {
           setBill(payout)
 
-          const [agentProf, allProfiles, commList] = await Promise.all([
+          const [agentProf, allProfiles, linkedComms, monthComms] = await Promise.all([
             payout.agentId ? profilesAPI.getProfile(payout.agentId) : null,
             profilesAPI.listProfiles().catch(() => []),
+            commissionsAPI.listCommissions({ payoutId: payout.id }).catch(() => []),
             commissionsAPI.listCommissions({ month: payout.month, year: payout.year }).catch(() => [])
           ])
 
@@ -70,11 +71,17 @@ export default function CommissionBill() {
           })
           setUsersMap(uMap)
 
-          const agentComms = (commList || []).filter(c => c.agentId === payout.agentId)
+          const agentComms = (linkedComms && linkedComms.length > 0)
+            ? linkedComms
+            : (monthComms || []).filter(c => c.agentId === payout.agentId && c.status !== 'unpaid')
           setCommissions(agentComms)
 
+          const mergedById = new Map()
+          ;[...(monthComms || []), ...(linkedComms || [])].forEach(c => {
+            if (c?.id) mergedById.set(c.id, c)
+          })
           const policyMap = {}
-          ;(commList || []).forEach(c => {
+          Array.from(mergedById.values()).forEach(c => {
             const pNo = c.policyNumber || c.policyId
             if (pNo) {
               if (!policyMap[pNo]) policyMap[pNo] = []

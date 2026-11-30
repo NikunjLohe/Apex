@@ -10,8 +10,12 @@ import {
   customersAPI,
   paymentsAPI,
   commissionsAPI,
-  masterDataAPI
+  masterDataAPI,
+  businessAPI
 } from '../../lib/supabase'
+import { evaluatePromotionEligibility } from '../../lib/mfa'
+import { getCurrentIstMonthYear } from '../../lib/businessAnalytics'
+import { TotalBusinessDetailModal, TeamBusinessDetailModal } from '../../components/dashboard/AgentBusinessDetailModals'
 import { formatINR, fmtDate } from '../../utils/format'
 import RankBadge from '../../components/ui/RankBadge'
 import StatusBadge from '../../components/ui/StatusBadge'
@@ -36,12 +40,17 @@ import GenealogyTree from '../../components/ui/GenealogyTree'
 import MemberModal from '../../components/MemberModal'
 import {
   buildHierarchyMap,
-  calculatePolicyBusiness,
   calculateAgentBusinessMetrics,
   generateDownlineTable,
+  mergeDownlineTableWithRpc,
   generateRankSummary,
   exportAgentExcelReport
 } from '../../lib/downlineAnalytics'
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
 
 export default function MyDownline() {
   const [searchParams] = useSearchParams()
@@ -64,9 +73,18 @@ export default function MyDownline() {
   const [allCommissions, setAllCommissions] = useState([])
   const [branches, setBranches] = useState([])
 
+  const istInit = useMemo(() => getCurrentIstMonthYear(), [])
+  const [periodMode, setPeriodMode] = useState('all') // 'all' | 'month'
+  const [selectedMonth, setSelectedMonth] = useState(istInit.month)
+  const [selectedYear, setSelectedYear] = useState(istInit.year)
+  const [modalView, setModalView] = useState(null) // null | 'total' | 'team'
+  const [rpcTeam, setRpcTeam] = useState(null)
+  const [promotionRules, setPromotionRules] = useState(null)
+
   // Modal State for Downline Agent Drilldown
   const [selectedAgentId, setSelectedAgentId] = useState(null)
   const [drilldownModalOpen, setDrilldownModalOpen] = useState(false)
+  const [drilldownAgentEvents, setDrilldownAgentEvents] = useState([])
 
   // Filters for Tab B: My Downline List
   const [listSearch, setListSearch] = useState('')
@@ -101,8 +119,9 @@ export default function MyDownline() {
       customersAPI.listCustomers().catch(() => []),
       paymentsAPI.listPayments().catch(() => []),
       commissionsAPI.listCommissions().catch(() => []),
-      masterDataAPI.listBranches().catch(() => [])
-    ]).then(([profs, pols, custs, pays, comms, brs]) => {
+      masterDataAPI.listBranches().catch(() => []),
+      masterDataAPI.getPromotionRules().catch(() => null),
+    ]).then(([profs, pols, custs, pays, comms, brs, promoRes]) => {
       if (!mounted) return
       setAllProfiles(profs || [])
       setAllPolicies(pols || [])
@@ -110,6 +129,7 @@ export default function MyDownline() {
       setAllPayments(pays || [])
       setAllCommissions(comms || [])
       setBranches(brs || [])
+      setPromotionRules(promoRes)
       setLoading(false)
     }).catch(err => {
       console.error('Error loading team downline data:', err)
@@ -118,6 +138,59 @@ export default function MyDownline() {
 
     return () => { mounted = false }
   }, [uid])
+
+  // Load strict hierarchy-scoped Team Business breakdown from Postgres RPC
+  useEffect(() => {
+    if (!uid) return
+    let mounted = true
+    setRpcTeam(null)
+    const qMonth = periodMode === 'month' ? selectedMonth : null
+    const qYear = periodMode === 'month' ? selectedYear : null
+    businessAPI
+      .getTeamBusinessBreakdown({ rootAgentId: uid, month: qMonth, year: qYear })
+      .then((res) => {
+        if (mounted) setRpcTeam(res)
+      })
+      .catch(() => {
+        if (mounted) setRpcTeam(null)
+      })
+    return () => { mounted = false }
+  }, [uid, periodMode, selectedMonth, selectedYear])
+
+  // Load individual agent credited records on drilldown via hierarchy-enforced RPC
+  useEffect(() => {
+    if (!drilldownModalOpen || !selectedAgentId) {
+      setDrilldownAgentEvents([])
+      return
+    }
+    let active = true
+    setDrilldownAgentEvents([])
+    const qMonth = periodMode === 'month' ? selectedMonth : null
+    const qYear = periodMode === 'month' ? selectedYear : null
+    businessAPI
+      .getAgentBusinessBreakdown({ agentId: selectedAgentId, month: qMonth, year: qYear })
+      .then((res) => {
+        if (active) setDrilldownAgentEvents(res?.items || [])
+      })
+      .catch(() => {
+        if (active) setDrilldownAgentEvents([])
+      })
+    return () => { active = false }
+  }, [drilldownModalOpen, selectedAgentId, periodMode, selectedMonth, selectedYear])
+
+  const activeMonthFilter = periodMode === 'month' ? selectedMonth : null
+  const activeYearFilter = periodMode === 'month' ? selectedYear : null
+  const periodLabel = periodMode === 'month'
+    ? `${MONTH_NAMES[Number(selectedMonth) - 1] || selectedMonth} ${selectedYear}`
+    : 'All Time'
+
+  // Only consume RPC data when its period strictly matches the currently selected period
+  const activeRpcTeam = useMemo(() => {
+    if (!rpcTeam) return null
+    if ((rpcTeam.month ?? null) !== activeMonthFilter) return null
+    if ((rpcTeam.year ?? null) !== activeYearFilter) return null
+    return rpcTeam
+  }, [rpcTeam, activeMonthFilter, activeYearFilter])
 
   // 1. Build hierarchy map from all profiles
   const hierarchyMap = useMemo(() => {
@@ -131,13 +204,16 @@ export default function MyDownline() {
     }
     const descendants = hierarchyMap.getAllDescendants(uid)
     const direct = hierarchyMap.getDirectChildren(uid)
-    const idSet = new Set([uid, ...descendants.map(d => d.id)])
+    const rpcAgents = activeRpcTeam?.agents || []
+    const idSet = rpcAgents.length > 0
+      ? new Set(rpcAgents.map(a => a.agentId))
+      : new Set([uid, ...descendants.map(d => d.id)])
     return {
       authorizedAgentIds: idSet,
       authorizedDescendants: descendants,
       directDownlineAgents: direct
     }
-  }, [uid, hierarchyMap])
+  }, [uid, hierarchyMap, activeRpcTeam])
 
   // 3. Authorized policies & customers
   const authorizedPolicies = useMemo(() => {
@@ -146,7 +222,7 @@ export default function MyDownline() {
 
   const authorizedCustomers = useMemo(() => {
     return allCustomers.filter(c => {
-      const aId = c.agentId || c.agent_id || c.referredBy
+      const aId = c.enrolledBy || c.enrolled_by || c.agentId || c.agent_id || c.referredBy
       return authorizedAgentIds.has(aId)
     })
   }, [allCustomers, authorizedAgentIds])
@@ -154,27 +230,60 @@ export default function MyDownline() {
   // 4. Calculate business metrics for the logged-in agent (Root of their network)
   const metrics = useMemo(() => {
     if (!uid) return null
-    return calculateAgentBusinessMetrics({
+    const local = calculateAgentBusinessMetrics({
       agentId: uid,
       allProfiles,
       policies: authorizedPolicies,
       payments: allPayments,
       commissions: allCommissions,
       customers: authorizedCustomers,
-      hierarchyMap
+      hierarchyMap,
+      month: activeMonthFilter,
+      year: activeYearFilter,
     })
-  }, [uid, allProfiles, authorizedPolicies, allPayments, allCommissions, authorizedCustomers, hierarchyMap])
+    if (!activeRpcTeam) return local
+    const rpcDirectCount = (activeRpcTeam.agents || []).filter(a => a.depth === 1).length
+    const rpcItems = Array.isArray(activeRpcTeam.items) ? activeRpcTeam.items : []
+    const hasRpcItems = rpcItems.length > 0 || activeRpcTeam.combinedTeamBusiness === 0
+    const rpcPolicyCount = new Set(rpcItems.map(i => i.policyId).filter(Boolean)).size
+    return {
+      ...local,
+      directDownlineCount: rpcDirectCount,
+      networkDownlineCount: activeRpcTeam.teamMemberCount,
+      personalBusiness: activeRpcTeam.personalBusiness,
+      directDownlineBusiness: activeRpcTeam.directTeamBusiness,
+      totalNetworkBusiness: activeRpcTeam.combinedTeamBusiness,
+      networkRDBusiness: activeRpcTeam.teamRdBusiness,
+      networkFDBusiness: activeRpcTeam.teamFdBusiness,
+      networkPensionBusiness: activeRpcTeam.teamPensionBusiness,
+      totalCollections: activeRpcTeam.combinedTeamBusiness,
+      totalPolicies: periodMode === 'month'
+        ? (hasRpcItems ? rpcPolicyCount : local.totalPolicies)
+        : Math.max(local.totalPolicies, rpcPolicyCount),
+      networkEvents: hasRpcItems ? rpcItems : local.networkEvents,
+    }
+  }, [uid, allProfiles, authorizedPolicies, allPayments, allCommissions, authorizedCustomers, hierarchyMap, activeMonthFilter, activeYearFilter, activeRpcTeam, periodMode])
 
-  // 5. Build downline table rows for all agents under the logged-in agent
+  // 5. Build downline table rows for all agents under the logged-in agent (pure-RLS safe merge)
   const downlineTable = useMemo(() => {
     if (!uid) return []
-    return generateDownlineTable({
-      rootId: uid,
+    const localRows = generateDownlineTable({
+      rootAgentId: uid,
       allProfiles,
       policies: authorizedPolicies,
-      hierarchyMap
+      payments: allPayments,
+      customers: authorizedCustomers,
+      hierarchyMap,
+      month: activeMonthFilter,
+      year: activeYearFilter,
     })
-  }, [uid, allProfiles, authorizedPolicies, hierarchyMap])
+    return mergeDownlineTableWithRpc({
+      localRows,
+      rpcAgents: activeRpcTeam?.agents || [],
+      rootAgentId: uid,
+      isPeriodFiltered: periodMode === 'month',
+    })
+  }, [uid, allProfiles, authorizedPolicies, allPayments, authorizedCustomers, hierarchyMap, activeMonthFilter, activeYearFilter, activeRpcTeam, periodMode])
 
   // 6. Rank summary for downline
   const rankSummary = useMemo(() => {
@@ -182,14 +291,22 @@ export default function MyDownline() {
     return generateRankSummary(downlineTable)
   }, [downlineTable])
 
-  // 7. Rank promotion progress calculation
+  // 7. Rank promotion progress calculation (Unaltered — uses existing promotion rules)
   const promoProgress = useMemo(() => {
     const currentRank = profile?.rank || 1
     const nextRankObj = nextRank(currentRank)
     if (!nextRankObj) return null
 
-    const targetBv = nextRankObj.promoTarget || 0
-    const personalAchieved = metrics?.personalBusiness || 0
+    const evalRes = evaluatePromotionEligibility({
+      agent: profile,
+      policies: authorizedPolicies,
+      allProfiles,
+      promotionRules: promotionRules || {},
+      ranksList: ranksConfig?.RANKS,
+    })
+
+    const targetBv = evalRes?.businessTarget || nextRankObj.promoTarget || 0
+    const personalAchieved = evalRes?.businessAchieved || 0
 
     // Downline requirements (including alternate paths like ADM: 2 pro AM or 6 pro AO)
     const reqCode = nextRankObj.requiredPromotedRank || ''
@@ -227,7 +344,7 @@ export default function MyDownline() {
       downlineQualified,
       isFullyQualified: businessQualified && downlineQualified
     }
-  }, [profile, nextRank, ranksConfig, metrics, directDownlineAgents])
+  }, [profile, nextRank, ranksConfig, authorizedPolicies, allProfiles, promotionRules, directDownlineAgents])
 
   // ───────────────────────────────────────────────────────────────────────────
   // Filtered Downline Table (Tab B)
@@ -302,65 +419,107 @@ export default function MyDownline() {
   }, [listSearch, listRankFilter, listStatusFilter, listSortBy, listFromDate, listToDate])
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Filtered Business Policies (Tab D)
+  // Period-Attributed Credited Business Events (Tab D & Excel Sheet 3)
+  // Reconciles 1-to-1 with KPI cards for both By Month and All Time.
   // ───────────────────────────────────────────────────────────────────────────
-  const filteredPolicies = useMemo(() => {
-    let list = [...authorizedPolicies]
+  const authorizedBusinessEvents = useMemo(() => {
+    const rawEvents = metrics?.networkEvents || []
+    const agentMap = new Map(downlineTable.map((r) => [r.agentId, r]))
+    const seen = new Set()
+    const list = []
+    for (const ev of rawEvents) {
+      if (!ev) continue
+      const key = ev.id || ev.paymentId || `${ev.policyId}::${ev.installmentNumber}::${ev.businessDate}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const agentRow = agentMap.get(ev.agentId)
+      list.push({
+        ...ev,
+        agentName: (ev.agentName && ev.agentName !== '—') ? ev.agentName : (agentRow?.agentName || '—'),
+        agentCode: (ev.agentCode && ev.agentCode !== '—') ? ev.agentCode : (agentRow?.sponsorCode || '—'),
+      })
+    }
+    return list
+  }, [metrics, downlineTable])
+
+  const filteredBusinessEvents = useMemo(() => {
+    let list = [...authorizedBusinessEvents]
 
     // Scope filter (Team vs Personal)
     if (bizScope === 'personal') {
-      list = list.filter(p => (p.agentId || p.agent_id) === uid)
+      list = list.filter(ev => ev.agentId === uid)
     }
 
-    // Plan Type
+    // Plan Category (RD | FD | PENS)
     if (bizPlanType !== 'all') {
-      list = list.filter(p => {
-        const b = calculatePolicyBusiness(p)
-        return bizPlanType === 'RD' ? b.isRD : b.isFD
-      })
+      list = list.filter(ev => ev.category === bizPlanType)
     }
 
     // Status
     if (bizStatus !== 'all') {
-      list = list.filter(p => (p.status || 'active').toLowerCase() === bizStatus.toLowerCase())
+      list = list.filter(ev => (ev.status || 'completed').toLowerCase() === bizStatus.toLowerCase())
     }
 
     // Agent filter
     if (bizAgentFilter !== 'all') {
-      list = list.filter(p => (p.agentId || p.agent_id) === bizAgentFilter)
+      list = list.filter(ev => ev.agentId === bizAgentFilter)
     }
 
-    // Date range
+    // Credit Date range
     if (bizFromDate) {
-      list = list.filter(p => (p.startDate || p.created_at || '') >= bizFromDate)
+      list = list.filter(ev => (ev.businessDate || '') >= bizFromDate)
     }
     if (bizToDate) {
-      list = list.filter(p => (p.startDate || p.created_at || '') <= bizToDate + 'T23:59:59')
+      list = list.filter(ev => (ev.businessDate || '') <= bizToDate)
     }
 
     // Search query
     if (bizSearch.trim()) {
       const q = bizSearch.toLowerCase().trim()
-      list = list.filter(p =>
-        p.policyNumber?.toLowerCase().includes(q) ||
-        p.customerName?.toLowerCase().includes(q) ||
-        p.agentName?.toLowerCase().includes(q) ||
-        p.planCode?.toLowerCase().includes(q)
+      list = list.filter(ev =>
+        ev.policyNumber?.toLowerCase().includes(q) ||
+        ev.customerName?.toLowerCase().includes(q) ||
+        ev.customerCode?.toLowerCase().includes(q) ||
+        ev.agentName?.toLowerCase().includes(q) ||
+        ev.planCode?.toLowerCase().includes(q) ||
+        ev.category?.toLowerCase().includes(q) ||
+        `installment #${ev.installmentNumber || 1}`.includes(q)
       )
     }
 
     return list
-  }, [authorizedPolicies, bizScope, bizPlanType, bizStatus, bizAgentFilter, bizFromDate, bizToDate, bizSearch, uid])
+  }, [authorizedBusinessEvents, bizScope, bizPlanType, bizStatus, bizAgentFilter, bizFromDate, bizToDate, bizSearch, uid])
 
-  const totalBizPages = Math.max(1, Math.ceil(filteredPolicies.length / BIZ_PER_PAGE))
-  const paginatedPolicies = useMemo(() => {
+  const filteredBusinessSummary = useMemo(() => {
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
+    let total = 0
+    let rd = 0
+    let fd = 0
+    let pension = 0
+    for (const ev of filteredBusinessEvents) {
+      const amt = Number(ev.creditAmount || 0)
+      total += amt
+      if (ev.category === 'RD') rd += amt
+      else if (ev.category === 'PENS') pension += amt
+      else fd += amt
+    }
+    return {
+      total: round2(total),
+      rd: round2(rd),
+      fd: round2(fd),
+      pension: round2(pension),
+    }
+  }, [filteredBusinessEvents])
+
+  const totalBizPages = Math.max(1, Math.ceil(filteredBusinessEvents.length / BIZ_PER_PAGE))
+  const paginatedBusinessEvents = useMemo(() => {
     const start = (bizPage - 1) * BIZ_PER_PAGE
-    return filteredPolicies.slice(start, start + BIZ_PER_PAGE)
-  }, [filteredPolicies, bizPage])
+    return filteredBusinessEvents.slice(start, start + BIZ_PER_PAGE)
+  }, [filteredBusinessEvents, bizPage])
 
   useEffect(() => {
     setBizPage(1)
-  }, [bizSearch, bizScope, bizPlanType, bizStatus, bizAgentFilter, bizFromDate, bizToDate])
+  }, [bizSearch, bizScope, bizPlanType, bizStatus, bizAgentFilter, bizFromDate, bizToDate, periodMode, selectedMonth, selectedYear])
 
   // ───────────────────────────────────────────────────────────────────────────
   // Excel Export Handler
@@ -374,10 +533,12 @@ export default function MyDownline() {
         metrics,
         downlineTable,
         policiesList: authorizedPolicies,
+        businessEvents: authorizedBusinessEvents,
+        periodLabel,
         rankSummary,
         isAgentScope: true // Strictly authorized team data only
       })
-      toast.success('Downloaded My Team Business Report (.xlsx)')
+      toast.success(`Downloaded My Team Business Report (${periodLabel})`)
     } catch (err) {
       console.error('Failed to export Excel report:', err)
       toast.error('Export failed: ' + err.message)
@@ -394,21 +555,61 @@ export default function MyDownline() {
     // Security check: Must be in authorized subtree
     if (!authorizedAgentIds.has(selectedAgentId)) return null
 
-    const agent = allProfiles.find(p => p.id === selectedAgentId)
+    const rpcAgentRow = (activeRpcTeam?.agents || []).find(a => a.agentId === selectedAgentId) || null
+    const mergedRow = downlineTable.find(r => r.agentId === selectedAgentId) || null
+    const agent = allProfiles.find(p => p.id === selectedAgentId) || (rpcAgentRow ? {
+      id: rpcAgentRow.agentId,
+      name: rpcAgentRow.name,
+      sponsorCode: rpcAgentRow.sponsorCode,
+      rank: rpcAgentRow.rank,
+      status: rpcAgentRow.status,
+      sponsorId: rpcAgentRow.sponsorId,
+    } : null)
     if (!agent) return null
 
-    const memberMetrics = calculateAgentBusinessMetrics({
+    const localMetrics = calculateAgentBusinessMetrics({
       agentId: selectedAgentId,
       allProfiles,
       policies: authorizedPolicies,
       payments: allPayments,
       commissions: allCommissions,
       customers: authorizedCustomers,
-      hierarchyMap
+      hierarchyMap,
+      month: activeMonthFilter,
+      year: activeYearFilter,
     })
 
-    const directChildren = hierarchyMap.getDirectChildren(selectedAgentId)
-    const directSponsor = agent.sponsorId ? allProfiles.find(p => p.id === agent.sponsorId) : null
+    const memberMetrics = rpcAgentRow ? {
+      ...localMetrics,
+      personalBusiness: rpcAgentRow.totalBusiness,
+      directDownlineBusiness: mergedRow ? mergedRow.directDownlineBusiness : localMetrics.directDownlineBusiness,
+      totalNetworkBusiness: mergedRow ? mergedRow.totalNetworkBusiness : localMetrics.totalNetworkBusiness,
+      personalRDBusiness: rpcAgentRow.rdBusiness,
+      personalFDBusiness: rpcAgentRow.fdBusiness,
+      personalPensionBusiness: rpcAgentRow.pensionBusiness,
+      networkRDBusiness: rpcAgentRow.rdBusiness,
+      networkFDBusiness: rpcAgentRow.fdBusiness,
+      networkPensionBusiness: rpcAgentRow.pensionBusiness,
+      totalPolicies: mergedRow ? mergedRow.totalPolicies : Math.max(localMetrics.totalPolicies, rpcAgentRow.policiesCount),
+    } : localMetrics
+
+    const localChildren = hierarchyMap.getDirectChildren(selectedAgentId)
+    const rpcChildren = (activeRpcTeam?.agents || [])
+      .filter(a => a.sponsorId === selectedAgentId && a.agentId !== selectedAgentId)
+      .map(a => ({
+        id: a.agentId,
+        name: a.name,
+        sponsorCode: a.sponsorCode,
+        rank: a.rank,
+        status: a.status,
+      }))
+    const directChildren = rpcChildren.length > 0 ? rpcChildren : localChildren
+
+    const directSponsor = agent.sponsorId
+      ? (allProfiles.find(p => p.id === agent.sponsorId) ||
+        (activeRpcTeam?.agents || []).find(a => a.agentId === agent.sponsorId) ||
+        null)
+      : null
 
     return {
       agent,
@@ -416,7 +617,7 @@ export default function MyDownline() {
       directChildren,
       directSponsor
     }
-  }, [selectedAgentId, authorizedAgentIds, allProfiles, authorizedPolicies, allPayments, allCommissions, authorizedCustomers, hierarchyMap])
+  }, [selectedAgentId, authorizedAgentIds, activeRpcTeam, downlineTable, allProfiles, authorizedPolicies, allPayments, allCommissions, authorizedCustomers, hierarchyMap, activeMonthFilter, activeYearFilter])
 
   const openDrilldown = (agentId) => {
     if (!authorizedAgentIds.has(agentId)) {
@@ -444,6 +645,51 @@ export default function MyDownline() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="inline-flex rounded border border-navy-4 bg-navy-2 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setPeriodMode('all')}
+              className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
+                periodMode === 'all' ? 'bg-gold text-navy-1' : 'text-ink-2 hover:text-ink-1'
+              }`}
+            >
+              All Time
+            </button>
+            <button
+              type="button"
+              onClick={() => setPeriodMode('month')}
+              className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
+                periodMode === 'month' ? 'bg-gold text-navy-1' : 'text-ink-2 hover:text-ink-1'
+              }`}
+            >
+              By Month
+            </button>
+          </div>
+          {periodMode === 'month' && (
+            <>
+              <select
+                aria-label="Downline Business Month"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                className="field text-xs py-1 px-2.5 w-auto"
+              >
+                {['January','February','March','April','May','June','July','August','September','October','November','December'].map((mName, idx) => (
+                  <option key={mName} value={idx + 1}>{mName}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Downline Business Year"
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                className="field text-xs py-1 px-2.5 w-auto"
+              >
+                {[istInit.year - 1, istInit.year, istInit.year + 1].map((yVal) => (
+                  <option key={yVal} value={yVal}>{yVal}</option>
+                ))}
+              </select>
+            </>
+          )}
+
           {can(CAP.RECRUIT) && profile?.rank > 1 && !isViewingAs && (
             <button
               type="button"
@@ -543,15 +789,19 @@ export default function MyDownline() {
                   <p className="text-[10px] text-ink-2">Total team across all levels</p>
                 </div>
 
-                {/* 3. Personal Business */}
-                <div className="card p-4 space-y-1 bg-navy-3 border border-navy-4">
+                {/* 3. Personal Business (Clickable) */}
+                <button
+                  type="button"
+                  onClick={() => setModalView('total')}
+                  className="card p-4 space-y-1 bg-navy-3 border border-navy-4 text-left hover:border-gold/40 transition-colors cursor-pointer"
+                >
                   <div className="flex items-center justify-between text-ink-2 text-xs">
                     <span className="text-[10px] uppercase font-bold tracking-wider">Personal Business</span>
                     <span className="p-1 rounded bg-emerald-500/10 text-emerald-400"><ICash size={14} /></span>
                   </div>
                   <p className="text-xl font-bold font-serif text-ink-1">{formatINR(metrics?.personalBusiness || 0)}</p>
-                  <p className="text-[10px] text-ink-2">Closed directly by you</p>
-                </div>
+                  <p className="text-[10px] text-ink-2">Credited by you · Details &rarr;</p>
+                </button>
 
                 {/* 4. Direct Team Business */}
                 <div className="card p-4 space-y-1 bg-navy-3 border border-navy-4">
@@ -563,15 +813,19 @@ export default function MyDownline() {
                   <p className="text-[10px] text-ink-2">By frontline agents</p>
                 </div>
 
-                {/* 5. Total Network Business */}
-                <div className="card p-4 space-y-1 bg-navy-3 border border-gold-1/30 bg-gold-1/5 col-span-2 md:col-span-1">
+                {/* 5. Total Network / Team Business (Clickable) */}
+                <button
+                  type="button"
+                  onClick={() => setModalView('team')}
+                  className="card p-4 space-y-1 bg-navy-3 border border-gold-1/30 bg-gold-1/5 col-span-2 md:col-span-1 text-left hover:border-gold transition-colors cursor-pointer"
+                >
                   <div className="flex items-center justify-between text-gold text-xs">
-                    <span className="text-[10px] uppercase font-bold tracking-wider">Total Network Business</span>
+                    <span className="text-[10px] uppercase font-bold tracking-wider">Total Team Business</span>
                     <span className="p-1 rounded bg-gold/20 text-gold"><IShield size={14} /></span>
                   </div>
                   <p className="text-xl font-bold font-serif text-gold-1">{formatINR(metrics?.totalNetworkBusiness || 0)}</p>
-                  <p className="text-[10px] text-ink-2">Personal + All Descendants</p>
-                </div>
+                  <p className="text-[10px] text-ink-2">Personal + Downline · Breakdown &rarr;</p>
+                </button>
 
                 {/* 6. Total RD Business */}
                 <div className="card p-4 space-y-1 bg-navy-3 border border-navy-4">
@@ -580,17 +834,21 @@ export default function MyDownline() {
                     <span className="p-1 rounded bg-amber-500/10 text-amber-400"><IDoc size={14} /></span>
                   </div>
                   <p className="text-xl font-bold font-serif text-ink-1">{formatINR(metrics?.networkRDBusiness || 0)}</p>
-                  <p className="text-[10px] text-ink-2">Annualized contract value</p>
+                  <p className="text-[10px] text-ink-2">Credited RD installments</p>
                 </div>
 
-                {/* 7. Total FD Business */}
+                {/* 7. Total FD & Pension Business */}
                 <div className="card p-4 space-y-1 bg-navy-3 border border-navy-4">
                   <div className="flex items-center justify-between text-ink-2 text-xs">
-                    <span className="text-[10px] uppercase font-bold tracking-wider">Total FD Business</span>
+                    <span className="text-[10px] uppercase font-bold tracking-wider">FD &amp; Pension Business</span>
                     <span className="p-1 rounded bg-cyan-500/10 text-cyan-400"><ICash size={14} /></span>
                   </div>
-                  <p className="text-xl font-bold font-serif text-ink-1">{formatINR(metrics?.networkFDBusiness || 0)}</p>
-                  <p className="text-[10px] text-ink-2">FD & Pension deposits</p>
+                  <p className="text-xl font-bold font-serif text-ink-1">
+                    {formatINR((metrics?.networkFDBusiness || 0) + (metrics?.networkPensionBusiness || 0))}
+                  </p>
+                  <p className="text-[10px] text-ink-2">
+                    FD {formatINR(metrics?.networkFDBusiness || 0)} &middot; PENS {formatINR(metrics?.networkPensionBusiness || 0)}
+                  </p>
                 </div>
 
                 {/* 8. Total Policies */}
@@ -940,6 +1198,7 @@ export default function MyDownline() {
                       <th className="text-right">Total Network Business</th>
                       <th className="text-right">RD Business</th>
                       <th className="text-right">FD Business</th>
+                      <th className="text-right">Pension</th>
                       <th className="text-center">Policies</th>
                       <th className="text-center">Action</th>
                     </tr>
@@ -981,6 +1240,9 @@ export default function MyDownline() {
                         </td>
                         <td className="text-right font-mono text-ink-2">
                           {formatINR(row.fdBusiness)}
+                        </td>
+                        <td className="text-right font-mono text-ink-2">
+                          {formatINR(row.pensionBusiness || 0)}
                         </td>
                         <td className="text-center font-mono font-semibold text-ink-1">
                           {row.totalPolicies}
@@ -1074,11 +1336,19 @@ export default function MyDownline() {
         <div className="space-y-4">
           {/* Header Banner & Excel Export Button */}
           <div className="card p-5 bg-navy-3 border border-gold-1/30 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h3 className="font-serif text-lg font-bold text-gold">Download Certified Team Business Report</h3>
-              <p className="text-xs text-ink-2 mt-1">
-                Generates a multi-sheet formatted Excel workbook (.xlsx) with Agent Profile, Complete Downline Hierarchy,
-                Detailed Business Contracts, Agent-wise Totals, and Rank-wise Summaries.
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="font-serif text-lg font-bold text-gold">Download Certified Team Business Report</h3>
+                <span
+                  data-testid="tab4-period-badge"
+                  className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-gold-1/15 text-gold border border-gold-1/30"
+                >
+                  {periodLabel}
+                </span>
+              </div>
+              <p className="text-xs text-ink-2">
+                Generates a multi-sheet formatted Excel workbook (.xlsx) aligned to <strong>{periodLabel}</strong> with Agent Profile, Complete Downline Hierarchy,
+                Period-Attributed Credited Business Events (Sheet 3), Agent-wise Totals, and Rank-wise Summaries.
               </p>
             </div>
             <button
@@ -1092,12 +1362,12 @@ export default function MyDownline() {
             </button>
           </div>
 
-          {/* Filters for Policies */}
+          {/* Filters for Credited Business Events */}
           <div className="card p-4 space-y-3 bg-navy-3 border border-navy-4">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
               {/* Search */}
               <div className="lg:col-span-2">
-                <label className="label">Search Business Contracts</label>
+                <label className="label">Search Credited Business Records</label>
                 <div className="relative">
                   <input
                     type="text"
@@ -1131,9 +1401,10 @@ export default function MyDownline() {
                   value={bizPlanType}
                   onChange={e => setBizPlanType(e.target.value)}
                 >
-                  <option value="all">All Plans (RD & FD)</option>
+                  <option value="all">All Plans (RD, FD &amp; Pension)</option>
                   <option value="RD">Recurring Deposit (RD)</option>
                   <option value="FD">Fixed Deposit (FD)</option>
+                  <option value="PENS">Pension Plan (PENS)</option>
                 </select>
               </div>
 
@@ -1147,19 +1418,21 @@ export default function MyDownline() {
                 >
                   <option value="all">All Downline Agents</option>
                   <option value={uid}>You ({profile?.name})</option>
-                  {downlineTable.map(a => (
-                    <option key={a.agentId} value={a.agentId}>
-                      {a.agentName} ({a.sponsorCode})
-                    </option>
-                  ))}
+                  {downlineTable
+                    .filter(a => a.agentId !== uid)
+                    .map(a => (
+                      <option key={a.agentId} value={a.agentId}>
+                        {a.agentName} ({a.sponsorCode})
+                      </option>
+                    ))}
                 </select>
               </div>
             </div>
 
-            {/* Date Range & Status */}
+            {/* Date Range & Reconciliation Summary */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-navy-4/50 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="text-ink-2 text-[11px] font-semibold">Date Range:</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-ink-2 text-[11px] font-semibold">Credit Date Range:</span>
                 <input
                   type="date"
                   className="field text-xs py-1 px-2 w-36"
@@ -1175,6 +1448,7 @@ export default function MyDownline() {
                 />
                 {(bizFromDate || bizToDate) && (
                   <button
+                    type="button"
                     onClick={() => { setBizFromDate(''); setBizToDate('') }}
                     className="text-[10px] text-gold hover:underline ml-1"
                   >
@@ -1183,60 +1457,56 @@ export default function MyDownline() {
                 )}
               </div>
 
-              <div className="text-ink-2 text-xs">
-                Found <strong>{filteredPolicies.length}</strong> matching contracts
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ink-2 text-xs">
+                <span>
+                  Found <strong data-testid="tab4-events-count">{filteredBusinessEvents.length}</strong> credited{' '}
+                  {filteredBusinessEvents.length === 1 ? 'event' : 'events'} ({periodLabel})
+                </span>
+                <span>&middot;</span>
+                <span>
+                  Total:{' '}
+                  <strong data-testid="tab4-events-total" className="font-mono text-gold">
+                    {formatINR(filteredBusinessSummary.total)}
+                  </strong>
+                  {' '}(RD {formatINR(filteredBusinessSummary.rd)} &middot; FD {formatINR(filteredBusinessSummary.fd)} &middot; PENS {formatINR(filteredBusinessSummary.pension)})
+                </span>
               </div>
             </div>
           </div>
 
           {/* Business Details Table */}
           {loading ? (
-            <SkeletonTable rows={8} cols={9} />
-          ) : filteredPolicies.length === 0 ? (
+            <SkeletonTable rows={8} cols={10} />
+          ) : filteredBusinessEvents.length === 0 ? (
             <EmptyState
               icon={<IDoc size={28} />}
-              title="No business contracts found"
-              message="No policies matched the selected filter criteria."
+              title="No credited business events found"
+              message={`No qualifying business events were credited in ${periodLabel} matching your selected filters.`}
             />
           ) : (
             <div className="card overflow-hidden bg-navy-3 border border-navy-4">
-              {/* Mobile Downline Cards */}
+              {/* Mobile Business Cards */}
               <div className="divide-y divide-navy-4 md:hidden">
-                {paginatedDownline.map((row) => (
-                  <div key={`mob-dl-${row.agentId}`} className="p-3.5 space-y-2.5">
+                {paginatedBusinessEvents.map((ev, idx) => (
+                  <div key={`mob-biz-${ev.id || idx}`} className="p-3.5 space-y-2 text-xs">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="font-semibold text-sm text-ink-1 truncate">{row.agentName}</p>
-                        <p className="text-[11px] font-mono text-ink-2">Code: {row.sponsorCode || '—'}</p>
+                        <p className="font-mono font-bold text-gold truncate">{ev.policyNumber || '—'}</p>
+                        <p className="font-semibold text-ink-1 truncate">{ev.customerName || '—'}</p>
                       </div>
-                      <RankBadge rank={row.rank} size="sm" showName />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-navy-4/40">
-                      <div>
-                        <span className="text-[10px] uppercase text-ink-2 block">Personal Biz</span>
-                        <span className="font-mono font-semibold text-ink-1">{formatINR(row.personalBusiness)}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] uppercase text-ink-2 block">Network Biz</span>
-                        <span className="font-mono font-bold text-gold-1">{formatINR(row.totalNetworkBusiness)}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] uppercase text-ink-2 block">Team / Policies</span>
-                        <span className="font-mono text-ink-1">{row.directDownlineCount} direct · {row.totalPolicies} pol</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] uppercase text-ink-2 block">Joined</span>
-                        <span className="text-ink-2">{row.joiningDate ? fmtDate(row.joiningDate) : '—'}</span>
+                      <div className="text-right shrink-0">
+                        <span className="font-mono font-bold text-ink-1 block">{formatINR(ev.creditAmount)}</span>
+                        <span className="text-[10px] font-mono text-ink-2">
+                          {ev.businessDate ? fmtDate(ev.businessDate) : '—'}
+                        </span>
                       </div>
                     </div>
-                    <div className="pt-1 flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => openDrilldown(row.agentId)}
-                        className="btn-dark w-full justify-center py-1.5 px-3 text-[11px] font-bold text-gold border border-gold-1/30 rounded"
-                      >
-                        View Agent Details →
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-navy-4/40 text-[11px] text-ink-2">
+                      <span>
+                        {ev.category} &middot; {ev.planCode || ev.category} &middot;{' '}
+                        {ev.category === 'RD' ? `Inst #${ev.installmentNumber || 1}` : 'Deposit'} &middot; {ev.agentName || '—'}
+                      </span>
+                      <StatusBadge status={ev.status || 'completed'} />
                     </div>
                   </div>
                 ))}
@@ -1251,55 +1521,65 @@ export default function MyDownline() {
                       <th>Policy / Account #</th>
                       <th>Plan Type</th>
                       <th>Plan Code</th>
-                      <th className="text-right">Business Amount</th>
-                      <th>Agent ID</th>
-                      <th>Agent Name</th>
-                      <th>Business Date</th>
+                      <th>Credit Event</th>
+                      <th className="text-right">Business Credit</th>
+                      <th>Agent</th>
+                      <th>Credit Date</th>
                       <th>Status</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {paginatedPolicies.map((p, idx) => {
-                      const b = calculatePolicyBusiness(p)
+                    {paginatedBusinessEvents.map((ev, idx) => {
+                      const isRD = ev.category === 'RD'
+                      const isPension = ev.category === 'PENS'
                       return (
-                        <tr key={p.id || idx} className="hover:bg-navy-2/60 transition-colors">
+                        <tr key={ev.id || idx} className="hover:bg-navy-2/60 transition-colors">
                           <td className="font-mono text-[11px] text-ink-2">
-                            {p.customerId || p.customer_id || p.customerAccount || '—'}
+                            {ev.customerCode || ev.customerId || '—'}
                           </td>
                           <td className="font-semibold text-ink-1">
-                            {p.customerName || p.customers?.name || '—'}
+                            {ev.customerName || '—'}
                           </td>
                           <td className="font-mono font-semibold text-gold-1">
-                            {p.policyNumber || p.policy_number || '—'}
+                            {ev.policyNumber || '—'}
                           </td>
                           <td>
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                b.isRD
+                                isRD
                                   ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                                  : 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20'
+                                  : isPension
+                                    ? 'bg-purple-500/10 text-purple-300 border border-purple-500/20'
+                                    : 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20'
                               }`}
                             >
-                              {b.isRD ? 'RD' : 'FD'}
+                              {isPension ? 'Pension' : ev.category}
                             </span>
                           </td>
                           <td className="font-mono text-ink-2">
-                            {p.planCode || p.plan_code || '—'}
+                            {ev.planCode || ev.category}
+                          </td>
+                          <td className="text-ink-2 whitespace-nowrap">
+                            {isRD ? `Installment #${ev.installmentNumber || 1}` : 'Deposit Credited'}
                           </td>
                           <td className="text-right font-mono font-bold text-ink-1">
-                            {formatINR(b.businessAmount)}
-                          </td>
-                          <td className="font-mono text-[11px] text-ink-2">
-                            {p.agentId ? `${p.agentId.slice(0, 8)}...` : '—'}
-                          </td>
-                          <td className="text-ink-1">
-                            {p.agentName || p.profiles?.name || '—'}
-                          </td>
-                          <td className="text-ink-2 text-[11px]">
-                            {p.startDate ? fmtDate(p.startDate) : '—'}
+                            {formatINR(ev.creditAmount)}
                           </td>
                           <td>
-                            <StatusBadge status={p.status || 'active'} />
+                            <div className="flex flex-col">
+                              <span className="text-ink-1 font-medium">{ev.agentName || '—'}</span>
+                              <span className="font-mono text-[10px] text-ink-2">
+                                {ev.agentCode && ev.agentCode !== '—'
+                                  ? ev.agentCode
+                                  : (ev.agentId ? `${ev.agentId.slice(0, 8)}...` : '—')}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="font-mono text-ink-2 text-[11px] whitespace-nowrap">
+                            {ev.businessDate ? fmtDate(ev.businessDate) : '—'}
+                          </td>
+                          <td>
+                            <StatusBadge status={ev.status || 'completed'} />
                           </td>
                         </tr>
                       )
@@ -1417,13 +1697,19 @@ export default function MyDownline() {
                 <div className="p-3 rounded bg-navy-2 border border-navy-4 space-y-1">
                   <span className="text-[10px] text-ink-2 uppercase font-semibold">RD Business</span>
                   <p className="text-base font-bold font-serif text-ink-1">
-                    {formatINR(selectedAgentDetails.metrics?.networkRDBusiness || 0)}
+                    {formatINR(selectedAgentDetails.metrics?.personalRDBusiness ?? selectedAgentDetails.metrics?.networkRDBusiness ?? 0)}
                   </p>
                 </div>
                 <div className="p-3 rounded bg-navy-2 border border-navy-4 space-y-1">
                   <span className="text-[10px] text-ink-2 uppercase font-semibold">FD Business</span>
                   <p className="text-base font-bold font-serif text-ink-1">
-                    {formatINR(selectedAgentDetails.metrics?.networkFDBusiness || 0)}
+                    {formatINR(selectedAgentDetails.metrics?.personalFDBusiness ?? selectedAgentDetails.metrics?.networkFDBusiness ?? 0)}
+                  </p>
+                </div>
+                <div className="p-3 rounded bg-navy-2 border border-navy-4 space-y-1">
+                  <span className="text-[10px] text-ink-2 uppercase font-semibold">Pension Business</span>
+                  <p className="text-base font-bold font-serif text-ink-1">
+                    {formatINR(selectedAgentDetails.metrics?.personalPensionBusiness ?? selectedAgentDetails.metrics?.networkPensionBusiness ?? 0)}
                   </p>
                 </div>
                 <div className="p-3 rounded bg-navy-2 border border-navy-4 space-y-1">
@@ -1439,6 +1725,47 @@ export default function MyDownline() {
                   </p>
                 </div>
               </div>
+            </div>
+
+            {/* Credited Business Events Breakdown */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-gold-tan">
+                Credited Business Records ({(drilldownAgentEvents.length ? drilldownAgentEvents : (selectedAgentDetails.metrics?.personalEvents || [])).length})
+              </h4>
+              {(drilldownAgentEvents.length ? drilldownAgentEvents : (selectedAgentDetails.metrics?.personalEvents || [])).length > 0 ? (
+                <div className="card overflow-hidden bg-navy-2 border border-navy-4">
+                  <div className="table-wrap max-h-52 overflow-y-auto">
+                    <table className="tbl text-xs">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Policy #</th>
+                          <th>Customer</th>
+                          <th>Plan</th>
+                          <th>Event</th>
+                          <th className="text-right">Credit (₹)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(drilldownAgentEvents.length ? drilldownAgentEvents : (selectedAgentDetails.metrics?.personalEvents || [])).map((ev) => (
+                          <tr key={ev.id}>
+                            <td className="font-mono text-ink-2">{ev.businessDate ? fmtDate(ev.businessDate) : '—'}</td>
+                            <td className="font-mono font-semibold text-gold">{ev.policyNumber || '—'}</td>
+                            <td className="text-ink-1">{ev.customerName || '—'}</td>
+                            <td className="uppercase text-ink-2">{ev.planCode || ev.category}</td>
+                            <td className="text-ink-2">{ev.category === 'RD' ? `Inst #${ev.installmentNumber || 1}` : 'Deposit'}</td>
+                            <td className="text-right font-mono font-bold text-ink-1">{formatINR(ev.creditAmount)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-ink-2 italic p-3 bg-navy-2 rounded border border-navy-4 text-center">
+                  No credited business events found for this agent in the selected period.
+                </p>
+              )}
             </div>
 
             {/* Direct Downline Members */}
@@ -1511,6 +1838,44 @@ export default function MyDownline() {
           onClose={() => setShowRecruit(false)}
         />
       )}
+
+      {/* ── Total / Team Detailed Breakdown Modals ───────────────────────── */}
+      <TotalBusinessDetailModal
+        open={modalView === 'total'}
+        onClose={() => setModalView(null)}
+        mode="total"
+        agentId={uid}
+        agentName={profile?.name}
+        agentCode={profile?.sponsorCode}
+        periodMode={periodMode}
+        selectedMonth={selectedMonth}
+        selectedYear={selectedYear}
+        yearOptions={[istInit.year - 1, istInit.year, istInit.year + 1]}
+        onChangePeriod={({ periodMode: mMode, month: mVal, year: yVal }) => {
+          setPeriodMode(mMode)
+          setSelectedMonth(mVal)
+          setSelectedYear(yVal)
+        }}
+        localPolicies={authorizedPolicies}
+        localPayments={allPayments}
+      />
+
+      <TeamBusinessDetailModal
+        open={modalView === 'team'}
+        onClose={() => setModalView(null)}
+        rootAgentId={uid}
+        rootAgentName={profile?.name}
+        rootAgentCode={profile?.sponsorCode}
+        periodMode={periodMode}
+        selectedMonth={selectedMonth}
+        selectedYear={selectedYear}
+        yearOptions={[istInit.year - 1, istInit.year, istInit.year + 1]}
+        onChangePeriod={({ periodMode: mMode, month: mVal, year: yVal }) => {
+          setPeriodMode(mMode)
+          setSelectedMonth(mVal)
+          setSelectedYear(yVal)
+        }}
+      />
     </div>
   )
 }

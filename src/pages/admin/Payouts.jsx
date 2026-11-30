@@ -3,7 +3,13 @@ import * as xlsx from 'xlsx'
 import { supabase, payoutsAPI, commissionsAPI, profilesAPI, policiesAPI, customersAPI, masterDataAPI } from '../../lib/supabase'
 import { useRanks } from '../../contexts/RanksContext'
 import { formatINR, fmtDate } from '../../utils/format'
-import { getPayoutGross, getPayoutTds, getPayoutAdminCharge, getPayoutNet } from '../../utils/payoutHelpers'
+import {
+  getPayoutGross,
+  getPayoutTds,
+  getPayoutAdminCharge,
+  getPayoutNet,
+  buildPayoutExportData,
+} from '../../utils/payoutHelpers'
 import StatusBadge from '../../components/ui/StatusBadge'
 import EmptyState from '../../components/ui/EmptyState'
 import { SkeletonTable } from '../../components/ui/LoadingSkeleton'
@@ -91,24 +97,19 @@ export default function Payouts() {
     const toastId = toast.loading('Generating Payout Excel Report...')
 
     try {
-      // 1. Fetch Commissions for selected Month & Year (Read-Only)
-      const commissions = await commissionsAPI.listCommissions({ month: selectedMonth, year: selectedYear })
-
-      if (!commissions || commissions.length === 0) {
-        toast.error('No payout data available for export.', { id: toastId })
-        setExporting(false)
-        return
-      }
-
-      // 2. Fetch Users, Plans, Customers in Parallel (Read-Only)
-      const [profiles, plans, custs] = await Promise.all([
+      // 1. Fetch payout-linked commissions (including carried-forward entries from earlier months)
+      //    plus cycle-month commissions for legacy pre-FK fallback (Read-Only)
+      const payoutIds = payoutsList.map(p => p.id).filter(Boolean)
+      const [payoutLinkedComms, cycleComms, profiles, plans, custs] = await Promise.all([
+        payoutIds.length > 0 ? commissionsAPI.listCommissions({ payoutIds }).catch(() => []) : Promise.resolve([]),
+        commissionsAPI.listCommissions({ month: selectedMonth, year: selectedYear }).catch(() => []),
         profilesAPI.listProfiles().catch(() => []),
         policiesAPI.listPolicies().catch(() => []),
         customersAPI.listCustomers().catch(() => []),
       ])
 
-      const usersMap = {}
-      ;(profiles || []).forEach(d => { usersMap[d.id] = d })
+      const exportUsersMap = {}
+      ;(profiles || []).forEach(d => { exportUsersMap[d.id] = d })
 
       const plansMap = {}
       ;(plans || []).forEach(d => { plansMap[d.id] = d })
@@ -116,64 +117,39 @@ export default function Payouts() {
       const custMap = {}
       ;(custs || []).forEach(d => { custMap[d.id] = d })
 
-      // Group commissions by agent
-      const groupedComms = {}
-      commissions.forEach(c => {
-        if (!groupedComms[c.agentId]) groupedComms[c.agentId] = []
-        groupedComms[c.agentId].push(c)
+      // 2. Reconcile per-agent summaries & payout-associated commission entries
+      const { agentSummaries, exportComms, totals } = buildPayoutExportData({
+        payoutsList,
+        payoutLinkedComms,
+        cycleComms,
+        usersMap: exportUsersMap,
+        rankNumberToCode,
+        selectedMonth,
+        selectedYear,
       })
 
-      // Build Agent Summaries (matching Payout Engine calculations)
-      const agentSummaries = []
-      let totalGross = 0
-      let totalTds = 0
-      let totalAdmin = 0
-      let totalNet = 0
-
-      for (const agentId in groupedComms) {
-        const cList = groupedComms[agentId]
-        const u = usersMap[agentId] || {}
-        const pDoc = payoutsList.find(p => p.agentId === agentId)
-
-        const gross = pDoc ? getPayoutGross(pDoc) : cList.reduce((sum, c) => sum + (c.amount || 0), 0)
-        const tds = pDoc ? getPayoutTds(pDoc) : gross * 0.05
-        const adminCharge = pDoc ? getPayoutAdminCharge(pDoc) : gross * 0.05
-        const net = pDoc ? getPayoutNet(pDoc) : gross - tds - adminCharge
-
-        totalGross += gross
-        totalTds += tds
-        totalAdmin += adminCharge
-        totalNet += net
-
-        const bank = u.bankDetails || {}
-        const hasBankDetails = Boolean(bank.bankName?.trim() && bank.accountNumber?.trim() && bank.ifscCode?.trim())
-
-        agentSummaries.push({
-          agentId,
-          agentCode: u.sponsorCode || u.agentCode || '—',
-          agentName: u.name || cList[0].agentName || '—',
-          rank: u.rank ? `${u.rank} (${rankNumberToCode[u.rank] || ''})` : `Rank ${cList[0].receivingRank || 1}`,
-          pan: u.pan || u.panNumber || '—',
-          accountHolder: bank.accountHolderName?.trim() || u.name || (hasBankDetails ? '—' : 'Bank Details Pending'),
-          bankName: bank.bankName?.trim() || (hasBankDetails ? '—' : 'Bank Details Pending'),
-          accountNumber: bank.accountNumber?.trim() || (hasBankDetails ? '—' : 'Bank Details Pending'),
-          ifsc: bank.ifscCode?.trim() || (hasBankDetails ? '—' : 'Bank Details Pending'),
-          branch: bank.branch?.trim() || (hasBankDetails ? '—' : 'Bank Details Pending'),
-          policiesCount: cList.length,
-          grossCommission: gross,
-          tds,
-          adminCharge,
-          otherDeductions: 0,
-          netPayable: net,
-          payoutId: pDoc ? pDoc.id : '—',
-          status: pDoc ? pDoc.status : 'generated'
-        })
+      if (agentSummaries.length === 0) {
+        toast.error('No payout data available for export.', { id: toastId })
+        setExporting(false)
+        return
       }
+
+      const {
+        totalGross,
+        totalTds,
+        totalAdmin,
+        totalNet,
+        totalEntries,
+        uniquePoliciesCount,
+        uniqueCustomersCount,
+      } = totals
 
       const monthLabel = (MONTHS.find(m => m.value === selectedMonth)?.label || 'Month').toUpperCase()
       const generatedDateStr = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
-      const uniquePolicies = new Set(commissions.map(c => c.policyNumber || c.policyId).filter(Boolean))
-      const uniqueCustomers = new Set(commissions.map(c => c.customerAccount || c.customerId).filter(Boolean))
+      const formatCommPeriod = (c) => {
+        const mObj = MONTHS.find(m => m.value === Number(c.month))
+        return c.month && c.year ? `${mObj?.label || c.month} ${c.year}` : '—'
+      }
 
       // ── HELPER: Format Cell Types & Widths ──
       const autoFitColumns = (worksheet, dataArray) => {
@@ -204,9 +180,9 @@ export default function Payouts() {
         [''],
         ['SUMMARY METRICS', 'VALUE'],
         ['Total Agents', agentSummaries.length],
-        ['Total Policies', uniquePolicies.size],
-        ['Total Customers', uniqueCustomers.size],
-        ['Total Commission Entries', commissions.length],
+        ['Total Policies', uniquePoliciesCount],
+        ['Total Customers', uniqueCustomersCount],
+        ['Total Commission Entries', totalEntries],
         ['Total Gross Commission (₹)', totalGross],
         ['Total TDS 5% (₹)', totalTds],
         ['Total Admin Charge 5% (₹)', totalAdmin],
@@ -237,7 +213,7 @@ export default function Payouts() {
         'Agent Code': 'TOTALS',
         'Agent Name': '',
         'Rank': '',
-        'Number of Policies / Entries': commissions.length,
+        'Number of Policies / Entries': totalEntries,
         'Gross Commission (₹)': Number(totalGross.toFixed(2)),
         'TDS 5% (₹)': Number(totalTds.toFixed(2)),
         'Admin Charge 5% (₹)': Number(totalAdmin.toFixed(2)),
@@ -251,8 +227,8 @@ export default function Payouts() {
       autoFitColumns(ws1, agentSummaryTable)
 
       // ── SHEET 2: Policy Details ───────────────────────────────────────────
-      const policyDetailsRows = commissions.map((c, idx) => {
-        const u = usersMap[c.agentId] || {}
+      const policyDetailsRows = exportComms.map((c, idx) => {
+        const u = exportUsersMap[c.agentId] || {}
         const plan = plansMap[c.policyId] || Object.values(plansMap).find(p => p.planAccountNumber === c.policyNumber || p.policyNumber === c.policyNumber) || {}
         const cust = custMap[c.customerId] || Object.values(custMap).find(cs => cs.customerId === c.customerAccount || cs.accountNumber === c.customerAccount) || {}
 
@@ -298,6 +274,7 @@ export default function Payouts() {
           'Total Policy Amount (₹)': Number((plan.totalPaid || plan.fdAmount || c.businessAmount || 0).toFixed(2)),
           'Policy Status': String(plan.status || 'active'),
 
+          'Commission Period': formatCommPeriod(c),
           'Payment Date': c.calculationDate ? (c.calculationDate.toDate ? c.calculationDate.toDate().toISOString().split('T')[0] : String(c.calculationDate).split('T')[0]) : '—',
           'Payment / Business Amount (₹)': Number((c.businessAmount || 0).toFixed(2)),
           'Policy Year': c.policyYear || 1,
@@ -321,11 +298,12 @@ export default function Payouts() {
       autoFitColumns(ws2, policyDetailsRows)
 
       // ── SHEET 3: Commission Details ───────────────────────────────────────────
-      const commDetailsRows = commissions.map((c, idx) => {
+      const commDetailsRows = exportComms.map((c, idx) => {
         const isGap = c.compression === true || (c.commissionType === 'adjustment') || Boolean(c.compressionReason && c.compressionReason.includes('Vacant'))
         return {
           'Sr. No.': idx + 1,
           'Commission Entry ID': { v: String(c.id), t: 's' },
+          'Commission Period': formatCommPeriod(c),
           'Agent Code': { v: String(c.sponsorCode || '—'), t: 's' },
           'Agent Name': String(c.agentName || '—'),
           'Receiving Rank': String(`${c.receivingRank || ''} (${c.receivingRankCode || ''})`),
@@ -439,7 +417,12 @@ export default function Payouts() {
     const toastId = toast.loading('Calculating monthly Commission Bills via Supabase RPC...')
     try {
       const res = await payoutsAPI.generateMonthlyPayouts(selectedMonth, selectedYear)
-      toast.success(`Payout Generation Complete! Created: ${res?.payouts_created || 0} payouts`, { id: toastId })
+      const updatedMsg = res?.payouts_updated > 0 ? ` · Updated: ${res.payouts_updated}` : ''
+      const carryMsg = res?.carried_forward_entries > 0 ? ` · Carried-forward entries: ${res.carried_forward_entries}` : ''
+      const skippedMsg = res?.skipped_below_threshold > 0
+        ? ` · Held (< ₹100 min): ${res.skipped_below_threshold}`
+        : ''
+      toast.success(`Payout Generation Complete! Created: ${res?.payouts_created || 0}${updatedMsg}${carryMsg}${skippedMsg}`, { id: toastId })
       fetchPayouts()
     } catch (err) {
       console.error('Error generating payouts:', err)
@@ -475,7 +458,9 @@ export default function Payouts() {
       <div className="flex justify-between items-center border-b border-navy-4/50 pb-4">
         <div>
           <h2 className="font-serif text-2xl font-bold text-ink-1 tracking-tight">Commission Payout Engine</h2>
-          <p className="text-xs text-ink-2">Generate and approve monthly Commission Bills.</p>
+          <p className="text-xs text-ink-2">
+            Generate and approve monthly Commission Bills (minimum ₹100.00 net payable threshold; earned commissions under ₹100 stay unpaid in the agent ledger and carry forward automatically to future payout cycles).
+          </p>
         </div>
       </div>
 

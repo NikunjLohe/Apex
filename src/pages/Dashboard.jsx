@@ -17,9 +17,21 @@ import {
   ResponsiveContainer, BarChart, Bar
 } from 'recharts'
 import { useRanks } from '../contexts/RanksContext'
-import { policiesAPI, paymentsAPI, commissionsAPI, profilesAPI, masterDataAPI, customersAPI, payoutsAPI, mfaAPI } from '../lib/supabase'
+import { policiesAPI, paymentsAPI, commissionsAPI, profilesAPI, masterDataAPI, customersAPI, payoutsAPI, mfaAPI, businessAPI } from '../lib/supabase'
 import { evaluatePromotionEligibility, getMfaStatusMessage, calculateMonthlyMfaForAgent, getCurrentIstPeriod } from '../lib/mfa'
+import {
+  extractCanonicalBusinessEvents,
+  summarizeAgentBusiness,
+  buildMonthlyBusinessSeries,
+  getCurrentIstMonthYear,
+} from '../lib/businessAnalytics'
+import { TotalBusinessDetailModal, TeamBusinessDetailModal } from '../components/dashboard/AgentBusinessDetailModals'
 import { getPayoutNet } from '../utils/payoutHelpers'
+
+const BIZ_MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
 
 // ─── Super Admin Dashboard ───────────────────────────────────────────────────
 function SuperAdminDashboard() {
@@ -293,6 +305,12 @@ function AgentDashboard() {
   const sponsorId = profile?.sponsorId || profile?.referredBy || ''
   const agentCode = profile?.sponsorCode || ''
 
+  const istInit = useMemo(() => getCurrentIstMonthYear(), [])
+  const [bizPeriodMode, setBizPeriodMode] = useState('all') // 'all' | 'month'
+  const [bizMonth, setBizMonth] = useState(istInit.month)
+  const [bizYear, setBizYear] = useState(istInit.year)
+  const [detailModal, setDetailModal] = useState(null) // null | 'total' | 'fresh' | 'team'
+
   const [agentData, setAgentData] = useState({
     loading: true,
     policies: [],
@@ -303,6 +321,11 @@ function AgentDashboard() {
     payouts: [],
     promotionRules: null,
     mfaRecord: null,
+  })
+  const [businessState, setBusinessState] = useState({
+    loading: true,
+    personal: null,
+    team: null,
   })
 
   useEffect(() => {
@@ -340,6 +363,30 @@ function AgentDashboard() {
     return () => { active = false }
   }, [myId, profile])
 
+  // Fetch period-attributed Agent & Team business breakdowns from hierarchy-safe Postgres RPCs
+  useEffect(() => {
+    if (!myId) return
+    let active = true
+    setBusinessState({ loading: true, personal: null, team: null })
+
+    const qMonth = bizPeriodMode === 'month' ? bizMonth : null
+    const qYear = bizPeriodMode === 'month' ? bizYear : null
+
+    Promise.all([
+      businessAPI.getAgentBusinessBreakdown({ agentId: myId, month: qMonth, year: qYear }).catch(() => null),
+      businessAPI.getTeamBusinessBreakdown({ rootAgentId: myId, month: qMonth, year: qYear }).catch(() => null),
+    ]).then(([personalRes, teamRes]) => {
+      if (!active) return
+      setBusinessState({
+        loading: false,
+        personal: personalRes,
+        team: teamRes,
+      })
+    })
+
+    return () => { active = false }
+  }, [myId, bizPeriodMode, bizMonth, bizYear])
+
   const sponsorData = useMemo(() => (
     sponsorId ? agentData.profiles.find(p => p.id === sponsorId || p.sponsorCode === sponsorId) || null : null
   ), [agentData.profiles, sponsorId])
@@ -376,7 +423,6 @@ function AgentDashboard() {
   const allMyCustomers = useMemo(() => ({ data: agentData.customers }), [agentData.customers])
   const allMyCommissions = useMemo(() => ({ data: agentData.commissions }), [agentData.commissions])
   const directTeam = useMemo(() => ({ data: directTeamList }), [directTeamList])
-  const totalTeam = useMemo(() => ({ data: totalTeamList }), [totalTeamList])
   const myPayouts = useMemo(() => ({
     data: [...agentData.payouts].sort((a, b) => toDate(b.generatedDate || b.createdAt) - toDate(a.generatedDate || a.createdAt)).slice(0, 5),
   }), [agentData.payouts])
@@ -395,6 +441,7 @@ function AgentDashboard() {
   const metrics = useMemo(() => {
     const commissions = allMyCommissions.data || []
     const policies    = allMyPolicies.data || []
+    const payments    = agentData.payments || []
     const customers   = allMyCustomers.data || []
 
     const lifetimeEarnings = commissions.reduce((s, c) => s + (c.amount || 0), 0)
@@ -412,51 +459,131 @@ function AgentDashboard() {
     const totalPolicies   = policies.length
     const activeCustomers = customers.length
 
-    // Personal business = sum of totalAmount from all my sold policies
-    const personalBusiness  = policies.reduce((s, p) => {
-      const isRD = (p.planType || p.type || '').toLowerCase().startsWith('rd')
-      const vol = p.totalAmount || p.businessVolume || (isRD ? (p.monthlyAmount * 12) : p.fdAmount) || 0
-      return s + vol
-    }, 0)
-    const monthBusiness     = policies
-      .filter(p => toDate(p.startDate || p.date || p.createdAt) >= monthStart)
-      .reduce((s, p) => {
-        const isRD = (p.planType || p.type || '').toLowerCase().startsWith('rd')
-        const vol = p.totalAmount || p.businessVolume || (isRD ? (p.monthlyAmount * 12) : p.fdAmount) || 0
-        return s + vol
-      }, 0)
+    // Canonical payment-attributed personal & fresh business (local mirror aligned 1-to-1 with SQL RPC)
+    const activeQMonth = bizPeriodMode === 'month' ? bizMonth : null
+    const activeQYear = bizPeriodMode === 'month' ? bizYear : null
+    const rawRpcPersonal = businessState.personal
+    const rpcPersonal =
+      rawRpcPersonal &&
+      (rawRpcPersonal.month ?? null) === activeQMonth &&
+      (rawRpcPersonal.year ?? null) === activeQYear
+        ? rawRpcPersonal
+        : null
+    const rawRpcTeam = businessState.team
+    const rpcTeam =
+      rawRpcTeam &&
+      (rawRpcTeam.month ?? null) === activeQMonth &&
+      (rawRpcTeam.year ?? null) === activeQYear
+        ? rawRpcTeam
+        : null
+
+    // Fresh Business period is explicitly defined:
+    // - Selected Month mode => exactly (bizMonth, bizYear)
+    // - All Time mode => current IST calendar month/year (authoritative from RPC or istInit)
+    const freshPeriodMonth =
+      bizPeriodMode === 'month'
+        ? bizMonth
+        : (rpcPersonal?.freshMonth || istInit.month)
+    const freshPeriodYear =
+      bizPeriodMode === 'month'
+        ? bizYear
+        : (rpcPersonal?.freshYear || istInit.year)
+
+    const personalEvents = extractCanonicalBusinessEvents({
+      policies,
+      payments,
+      allowedAgentIds: myId ? new Set([myId]) : null,
+    })
+    const localSummary = summarizeAgentBusiness({
+      events: personalEvents,
+      agentId: myId,
+      month: activeQMonth,
+      year: activeQYear,
+      freshMonth: freshPeriodMonth,
+      freshYear: freshPeriodYear,
+    })
+
+    const totalBusiness = rpcPersonal ? rpcPersonal.totalBusiness : localSummary.totalBusiness
+    const rdBusiness = rpcPersonal ? rpcPersonal.rdBusiness : localSummary.rdBusiness
+    const fdBusiness = rpcPersonal ? rpcPersonal.fdBusiness : localSummary.fdBusiness
+    const pensionBusiness = rpcPersonal ? rpcPersonal.pensionBusiness : localSummary.pensionBusiness
+    const freshBusiness = rpcPersonal ? rpcPersonal.freshBusiness : localSummary.freshBusiness
+    const freshRdBusiness = rpcPersonal ? rpcPersonal.freshRdBusiness : localSummary.freshRdBusiness
+    const freshFdBusiness = rpcPersonal ? rpcPersonal.freshFdBusiness : localSummary.freshFdBusiness
+    const freshPensionBusiness = rpcPersonal ? rpcPersonal.freshPensionBusiness : localSummary.freshPensionBusiness
+
+    const teamBusiness = rpcTeam ? rpcTeam.combinedTeamBusiness : 0
+    const teamRdBusiness = rpcTeam ? rpcTeam.teamRdBusiness : 0
+    const teamFdBusiness = rpcTeam ? rpcTeam.teamFdBusiness : 0
+    const teamPensionBusiness = rpcTeam ? rpcTeam.teamPensionBusiness : 0
+    const teamDownlineCount = rpcTeam ? rpcTeam.teamMemberCount : totalTeamList.length
 
     const pendingPayout = (pendingPayouts.data || []).reduce((s, p) => s + getPayoutNet(p), 0)
     const lastPaidPayout = (myPayouts.data || []).find(p => p.status === 'paid')
     const totalPaid = (myPayouts.data || []).filter(p => p.status === 'paid').reduce((s, p) => s + getPayoutNet(p), 0)
 
-    // Monthly chart data — last 6 months
+    // Monthly chart data — last 6 months from qualifying payment credits (RD installments + FD/PENS)
+    const monthlyBizSeries = buildMonthlyBusinessSeries({
+      events: personalEvents,
+      agentId: myId,
+      monthsCount: 6,
+      now,
+    })
     const months = Array.from({ length: 6 }, (_, i) => {
       const d = subMonths(now, 5 - i)
       const mo = startOfMonth(d)
       const moEnd = startOfMonth(subMonths(d, -1))
-      const biz = policies
-        .filter(p => { const cd = toDate(p.startDate || p.date || p.createdAt); return cd >= mo && cd < moEnd })
-        .reduce((s, p) => {
-          const isRD = (p.planType || p.type || '').toLowerCase().startsWith('rd')
-          const vol = p.totalAmount || p.businessVolume || (isRD ? (p.monthlyAmount * 12) : p.fdAmount) || 0
-          return s + vol
-        }, 0)
       const earn = commissions
         .filter(c => { const cd = toDate(c.calculationDate); return cd >= mo && cd < moEnd })
         .reduce((s, c) => s + (c.amount || 0), 0)
-      return { month: format(d, 'MMM'), Business: biz, Earnings: earn }
+      return {
+        month: monthlyBizSeries[i]?.month || format(d, 'MMM'),
+        Business: monthlyBizSeries[i]?.Business || 0,
+        Earnings: earn,
+      }
     })
 
     return {
       lifetimeEarnings, monthEarnings, lastMonthEarnings, todayEarnings,
       activePolicies, totalPolicies, activeCustomers,
-      personalBusiness, monthBusiness,
+      personalBusiness: totalBusiness,
+      totalBusiness,
+      rdBusiness,
+      fdBusiness,
+      pensionBusiness,
+      freshBusiness,
+      freshRdBusiness,
+      freshFdBusiness,
+      freshPensionBusiness,
+      freshPeriodMonth,
+      freshPeriodYear,
+      monthBusiness: freshBusiness,
+      teamBusiness,
+      teamRdBusiness,
+      teamFdBusiness,
+      teamPensionBusiness,
+      teamDownlineCount,
       pendingPayout, totalPaid,
       lastPaidPayout,
       monthlyChart: months,
     }
-  }, [allMyCommissions.data, allMyPolicies.data, allMyCustomers.data, pendingPayouts.data, myPayouts.data])
+  }, [
+    allMyCommissions.data,
+    allMyPolicies.data,
+    agentData.payments,
+    allMyCustomers.data,
+    pendingPayouts.data,
+    myPayouts.data,
+    myId,
+    bizPeriodMode,
+    bizMonth,
+    bizYear,
+    istInit.month,
+    istInit.year,
+    businessState.personal,
+    businessState.team,
+    totalTeamList.length,
+  ])
 
   // ── Monthly Field Allowance (MFA) Progress (Standalone System) ────────────
   const mfaProgress = useMemo(() => {
@@ -473,11 +600,11 @@ function AgentDashboard() {
     })
   }, [profile, agentData.mfaRecord, agentData.policies, agentData.payments, config])
 
-  // ── Promotion Progress ────────────────────────────────────────────────────
+  // ── Promotion Progress (Unaltered — uses existing promotion rules) ─────────
   const promoProgress = useMemo(() => {
     if (!nextRankObj || !profile) return null
     const evalRes = evaluatePromotionEligibility({
-      agent: { ...profile, businessVolume: metrics.personalBusiness },
+      agent: profile,
       policies: agentData.policies,
       allProfiles: agentData.profiles,
       promotionRules: agentData.promotionRules,
@@ -485,7 +612,7 @@ function AgentDashboard() {
     })
     if (!evalRes) return null
     const bizTarget = evalRes.businessTarget || 0
-    const bizCurrent = Math.max(metrics.personalBusiness, evalRes.businessAchieved)
+    const bizCurrent = evalRes.businessAchieved
     const bizPct = bizTarget > 0 ? Math.min(100, (bizCurrent / bizTarget) * 100) : 100
 
     return {
@@ -502,7 +629,7 @@ function AgentDashboard() {
       promoteeMet: evalRes.promoteeMet,
       eligible: bizCurrent >= bizTarget && evalRes.promoteeMet,
     }
-  }, [profile, metrics.personalBusiness, agentData.policies, agentData.profiles, agentData.promotionRules, nextRankObj, config])
+  }, [profile, agentData.policies, agentData.profiles, agentData.promotionRules, nextRankObj, config])
 
   // Construct unified recent activity
   const recentActivity = useMemo(() => {
@@ -630,23 +757,166 @@ function AgentDashboard() {
         </div>
       </div>
 
-      {/* ── Today's Summary Row ────────────────────────────────────── */}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 lg:grid-cols-6">
-        {[
-          { label: 'Personal Business', value: formatINR(metrics.personalBusiness), color: 'border-t-gold-1', link: '/reports/collections' },
-          { label: 'Team Business', value: formatINR(profile?.teamBusiness || profile?.stats?.teamBusiness || 0), color: 'border-t-emerald-500', link: '/my-downline' },
-          { label: 'MTD Commissions', value: formatINR(metrics.monthEarnings), color: 'border-t-cyan-500', link: '/my-earnings' },
-          { label: 'Lifetime Commissions', value: formatINR(metrics.lifetimeEarnings), color: 'border-t-violet-500', link: '/my-earnings' },
-          { label: 'Active Customers', value: metrics.activeCustomers, color: 'border-t-amber-500', link: '/customers' },
-          { label: 'Active Team Members', value: totalTeam.data?.length || 0, color: 'border-t-rose-500', link: '/my-downline?status=active' }
-        ].map((c, i) => (
-          <motion.div key={c.label} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.04 }}>
-            <Link to={c.link} className={`card p-3.5 sm:p-4 border-t-4 ${c.color} bg-navy-3 flex flex-col justify-between min-h-[5.5rem] hover:bg-navy-2/50 transition-all block`}>
-              <span className="text-[9px] font-bold uppercase tracking-wider text-ink-2 block leading-snug">{c.label}</span>
-              <span className="text-base sm:text-lg font-bold font-serif text-ink-1 block mt-2 truncate">{c.value}</span>
-            </Link>
+      {/* ── Business Period Filter & Primary KPIs ──────────────────── */}
+      <div className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-gold-tan flex items-center gap-1.5">
+            <ICalendar size={13} /> Business Performance Overview
+          </span>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="inline-flex rounded border border-navy-4 bg-navy-2 p-0.5">
+              <button
+                type="button"
+                data-testid="agent-period-all"
+                onClick={() => {
+                  setBizPeriodMode('all')
+                  setBizMonth(istInit.month)
+                  setBizYear(istInit.year)
+                }}
+                className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
+                  bizPeriodMode === 'all' ? 'bg-gold text-navy-1' : 'text-ink-2 hover:text-ink-1'
+                }`}
+              >
+                All Time
+              </button>
+              <button
+                type="button"
+                data-testid="agent-period-month"
+                onClick={() => setBizPeriodMode('month')}
+                className={`px-2.5 py-1 rounded text-[11px] font-bold transition-colors ${
+                  bizPeriodMode === 'month' ? 'bg-gold text-navy-1' : 'text-ink-2 hover:text-ink-1'
+                }`}
+              >
+                Selected Month
+              </button>
+            </div>
+            <select
+              aria-label="Business Month"
+              value={bizMonth}
+              onChange={(e) => {
+                setBizMonth(Number(e.target.value))
+                if (bizPeriodMode === 'all') setBizPeriodMode('month')
+              }}
+              className="field text-xs py-1 px-2.5 w-auto"
+            >
+              {BIZ_MONTH_NAMES.map((m, idx) => (
+                <option key={m} value={idx + 1}>{m}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Business Year"
+              value={bizYear}
+              onChange={(e) => {
+                setBizYear(Number(e.target.value))
+                if (bizPeriodMode === 'all') setBizPeriodMode('month')
+              }}
+              className="field text-xs py-1 px-2.5 w-auto"
+            >
+              {[istInit.year - 1, istInit.year, istInit.year + 1].map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-4">
+          {/* 1. Total Business KPI (Clickable Detail Breakdown) */}
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0 }}>
+            <button
+              type="button"
+              data-testid="kpi-total-business"
+              onClick={() => setDetailModal('total')}
+              className="w-full text-left card p-4 border-t-4 border-t-gold-1 bg-navy-3 flex flex-col justify-between min-h-[7rem] hover:bg-navy-2/60 hover:border-gold/50 transition-all cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-ink-2">Total Business</span>
+                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-gold-1/15 text-gold border border-gold-1/30">
+                  {bizPeriodMode === 'month' ? `${BIZ_MONTH_NAMES[bizMonth - 1]?.slice(0, 3)} ${bizYear}` : 'All Time'}
+                </span>
+              </div>
+              <span className="text-xl sm:text-2xl font-bold font-serif text-ink-1 block mt-2 truncate">
+                {formatINR(metrics.totalBusiness)}
+              </span>
+              <span className="text-[10px] text-ink-2 mt-1.5 flex items-center justify-between gap-1">
+                <span className="truncate">
+                  RD {formatINR(metrics.rdBusiness)} · FD {formatINR(metrics.fdBusiness)} · PENS {formatINR(metrics.pensionBusiness)}
+                </span>
+                <span className="text-gold font-bold shrink-0">Details &rarr;</span>
+              </span>
+            </button>
           </motion.div>
-        ))}
+
+          {/* 2. Fresh Business KPI (Period-Credited Only, Clickable Breakdown) */}
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.04 }}>
+            <button
+              type="button"
+              data-testid="kpi-fresh-business"
+              onClick={() => setDetailModal('fresh')}
+              className="w-full text-left card p-4 border-t-4 border-t-sky-500 bg-navy-3 flex flex-col justify-between min-h-[7rem] hover:bg-navy-2/60 hover:border-sky-400/50 transition-all cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-ink-2">Fresh Business</span>
+                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30" data-testid="kpi-fresh-period-badge">
+                  {BIZ_MONTH_NAMES[metrics.freshPeriodMonth - 1]?.slice(0, 3)} {metrics.freshPeriodYear}
+                </span>
+              </div>
+              <span className="text-xl sm:text-2xl font-bold font-serif text-ink-1 block mt-2 truncate">
+                {formatINR(metrics.freshBusiness)}
+              </span>
+              <span className="text-[10px] text-ink-2 mt-1.5 flex items-center justify-between gap-1">
+                <span className="truncate">
+                  {bizPeriodMode === 'month'
+                    ? `Selected period (${BIZ_MONTH_NAMES[metrics.freshPeriodMonth - 1]} ${metrics.freshPeriodYear}) only`
+                    : `Current month (${BIZ_MONTH_NAMES[metrics.freshPeriodMonth - 1]} ${metrics.freshPeriodYear}) only`}
+                </span>
+                <span className="text-sky-400 font-bold shrink-0">Details &rarr;</span>
+              </span>
+            </button>
+          </motion.div>
+
+          {/* 3. Team Business KPI (Clickable Team Breakdown & Drilldown) */}
+          <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 }}>
+            <button
+              type="button"
+              data-testid="kpi-team-business"
+              onClick={() => setDetailModal('team')}
+              className="w-full text-left card p-4 border-t-4 border-t-emerald-500 bg-navy-3 flex flex-col justify-between min-h-[7rem] hover:bg-navy-2/60 hover:border-emerald-400/50 transition-all cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-ink-2">Team Business</span>
+                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                  {bizPeriodMode === 'month' ? `${BIZ_MONTH_NAMES[bizMonth - 1]?.slice(0, 3)} ${bizYear}` : 'All Time'}
+                </span>
+              </div>
+              <span className="text-xl sm:text-2xl font-bold font-serif text-ink-1 block mt-2 truncate">
+                {formatINR(metrics.teamBusiness)}
+              </span>
+              <span className="text-[10px] text-ink-2 mt-1.5 flex items-center justify-between gap-1">
+                <span className="truncate">
+                  Self + {metrics.teamDownlineCount} downline agent{metrics.teamDownlineCount === 1 ? '' : 's'}
+                </span>
+                <span className="text-emerald-400 font-bold shrink-0">Team View &rarr;</span>
+              </span>
+            </button>
+          </motion.div>
+        </div>
+
+        {/* Operational KPI Row */}
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          {[
+            { label: 'MTD Commissions', value: formatINR(metrics.monthEarnings), color: 'border-t-cyan-500', link: '/my-earnings' },
+            { label: 'Lifetime Commissions', value: formatINR(metrics.lifetimeEarnings), color: 'border-t-violet-500', link: '/my-earnings' },
+            { label: 'Active Customers', value: metrics.activeCustomers, color: 'border-t-amber-500', link: '/customers' },
+            { label: 'Active Team Members', value: metrics.teamDownlineCount, color: 'border-t-rose-500', link: '/my-downline?status=active' }
+          ].map((c, i) => (
+            <motion.div key={c.label} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: (i + 3) * 0.04 }}>
+              <Link to={c.link} className={`card p-3.5 sm:p-4 border-t-4 ${c.color} bg-navy-3 flex flex-col justify-between min-h-[5.5rem] hover:bg-navy-2/50 transition-all block`}>
+                <span className="text-[9px] font-bold uppercase tracking-wider text-ink-2 block leading-snug">{c.label}</span>
+                <span className="text-base sm:text-lg font-bold font-serif text-ink-1 block mt-2 truncate">{c.value}</span>
+              </Link>
+            </motion.div>
+          ))}
+        </div>
       </div>
 
       {/* ── Quick Actions Card ───────────────────────────────────────── */}
@@ -876,6 +1146,56 @@ function AgentDashboard() {
         <span>Version 1.0</span>
         <span>Last Updated: {currentDateStr} at {currentTimeStr}</span>
       </div>
+
+      {/* ── Interactive Breakdown Modals ────────────────────────────── */}
+      <TotalBusinessDetailModal
+        open={detailModal === 'total' || detailModal === 'fresh'}
+        onClose={() => setDetailModal(null)}
+        mode={detailModal === 'fresh' ? 'fresh' : 'total'}
+        agentId={myId}
+        agentName={profile?.name}
+        agentCode={agentCode}
+        periodMode={detailModal === 'fresh' ? 'month' : bizPeriodMode}
+        selectedMonth={detailModal === 'fresh' ? metrics.freshPeriodMonth : bizMonth}
+        selectedYear={detailModal === 'fresh' ? metrics.freshPeriodYear : bizYear}
+        yearOptions={[istInit.year - 1, istInit.year, istInit.year + 1]}
+        onChangePeriod={({ periodMode: mMode, month: mVal, year: yVal }) => {
+          if (mMode === 'all') {
+            setBizPeriodMode('all')
+            setBizMonth(istInit.month)
+            setBizYear(istInit.year)
+          } else {
+            setBizPeriodMode('month')
+            setBizMonth(mVal)
+            setBizYear(yVal)
+          }
+        }}
+        localPolicies={agentData.policies}
+        localPayments={agentData.payments}
+      />
+
+      <TeamBusinessDetailModal
+        open={detailModal === 'team'}
+        onClose={() => setDetailModal(null)}
+        rootAgentId={myId}
+        rootAgentName={profile?.name}
+        rootAgentCode={agentCode}
+        periodMode={bizPeriodMode}
+        selectedMonth={bizMonth}
+        selectedYear={bizYear}
+        yearOptions={[istInit.year - 1, istInit.year, istInit.year + 1]}
+        onChangePeriod={({ periodMode: mMode, month: mVal, year: yVal }) => {
+          if (mMode === 'all') {
+            setBizPeriodMode('all')
+            setBizMonth(istInit.month)
+            setBizYear(istInit.year)
+          } else {
+            setBizPeriodMode('month')
+            setBizMonth(mVal)
+            setBizYear(yVal)
+          }
+        }}
+      />
 
     </div>
   )

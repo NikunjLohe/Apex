@@ -2,36 +2,54 @@
 // APEX — Downline Business Analytics & Excel Export Engine
 // ============================================================================
 import * as xlsx from 'xlsx'
-import { formatINR, fmtDate } from '../utils/format'
+import { fmtDate } from '../utils/format.js'
+import {
+  resolvePlanCategory,
+  extractCanonicalBusinessEvents,
+  summarizeAgentBusiness,
+} from './businessAnalytics.js'
 
 /**
- * Calculates policy business volume and collection metrics following APEX rules:
- * - RD: Annualized contract business volume = monthlyAmount * 12 (or totalPaid if 0)
- * - FD / Pension: Total deposit amount = fdAmount || totalPaid || 0
+ * Calculates single-policy business credit following canonical APEX rules:
+ * - When `payments` are passed: RD counts sum of qualifying credited installments;
+ *   FD / Pension counts first qualifying deposit amount once.
+ * - Row-level single-policy fallback (without full payments array): uses actual
+ *   totalPaid credited on the policy for RD (never monthlyAmount * 12).
  */
-export function calculatePolicyBusiness(p) {
-  if (!p) return { isRD: false, isFD: false, businessAmount: 0, collectionsAmount: 0 }
-  
-  const planTypeStr = String(p.planType || p.type || '').toUpperCase()
-  const planCodeStr = String(p.planCode || '').toUpperCase()
-  const isRD = planTypeStr === 'RD' || planCodeStr.startsWith('RD')
-  const isFD = !isRD
+export function calculatePolicyBusiness(p, payments = null) {
+  if (!p) return { category: 'FD', isRD: false, isFD: false, isPension: false, businessAmount: 0, collectionsAmount: 0 }
+
+  const category = resolvePlanCategory(p)
+  const isRD = category === 'RD'
+  const isPension = category === 'PENS'
+  const isFD = category === 'FD'
 
   let businessAmount = 0
-  if (isRD) {
-    const monthly = Number(p.monthlyAmount) || Number(p.installmentAmount) || 0
-    businessAmount = monthly > 0 ? monthly * 12 : (Number(p.totalPaid) || 0)
+  let collectionsAmount = 0
+
+  if (Array.isArray(payments)) {
+    const events = extractCanonicalBusinessEvents({ policies: [p], payments })
+    businessAmount = events.reduce((s, e) => s + e.creditAmount, 0)
+    collectionsAmount = businessAmount
   } else {
-    businessAmount = Number(p.fdAmount) || Number(p.totalPaid) || Number(p.totalAmount) || 0
+    if (isRD) {
+      const paid = Number(p.totalPaid ?? p.total_paid ?? 0)
+      const inst = Number(p.paidInstallments ?? p.paid_installments ?? 0)
+      const monthly = Number(p.monthlyAmount ?? p.monthly_amount ?? p.installmentAmount ?? 0)
+      businessAmount = paid > 0 ? paid : (inst > 0 ? monthly * inst : monthly)
+    } else {
+      businessAmount = Number(p.fdAmount ?? p.fd_amount ?? p.totalPaid ?? p.total_paid ?? p.totalAmount ?? 0)
+    }
+    collectionsAmount = Number(p.totalPaid ?? p.total_paid ?? businessAmount)
   }
 
-  const collectionsAmount = Number(p.totalPaid) || (isRD ? (Number(p.monthlyAmount) || 0) * (Number(p.paidInstallments) || 1) : businessAmount)
-
   return {
+    category,
     isRD,
     isFD,
-    businessAmount,
-    collectionsAmount
+    isPension,
+    businessAmount: Math.round((Number(businessAmount) || 0) * 100) / 100,
+    collectionsAmount: Math.round((Number(collectionsAmount) || 0) * 100) / 100,
   }
 }
 
@@ -140,17 +158,25 @@ export function calculateAgentBusinessMetrics({
   payments = [],
   commissions = [],
   customers = [],
-  hierarchyMap = null
+  hierarchyMap = null,
+  month = null,
+  year = null,
 }) {
   const map = hierarchyMap || buildHierarchyMap(allProfiles)
   const agent = map.byId.get(agentId) || null
 
   const directDownline = map.getDirectChildren(agentId)
   const allDescendants = map.getAllDescendants(agentId)
-  
+
   const directDownlineIds = new Set(directDownline.map(a => a.id))
   const descendantIds = new Set(allDescendants.map(a => a.id))
   const networkIds = new Set([agentId, ...descendantIds])
+
+  const canonicalEvents = extractCanonicalBusinessEvents({
+    policies,
+    payments,
+    allowedAgentIds: networkIds,
+  })
 
   // Group policies by agent
   const policiesByAgent = new Map()
@@ -160,52 +186,50 @@ export function calculateAgentBusinessMetrics({
     policiesByAgent.get(aid).push(p)
   })
 
-  // 1. Personal Business
+  // 1. Personal Business (credited events for self in optional month/year)
   const personalPolicies = policiesByAgent.get(agentId) || []
-  let personalBusiness = 0
-  let personalRDBusiness = 0
-  let personalFDBusiness = 0
-  let personalCollections = 0
-  let personalActivePolicies = 0
-
-  personalPolicies.forEach(p => {
-    const b = calculatePolicyBusiness(p)
-    personalBusiness += b.businessAmount
-    if (b.isRD) personalRDBusiness += b.businessAmount
-    else personalFDBusiness += b.businessAmount
-    personalCollections += b.collectionsAmount
-    if (p.status === 'active') personalActivePolicies += 1
+  const personalSummary = summarizeAgentBusiness({
+    events: canonicalEvents,
+    agentId,
+    month,
+    year,
   })
+  const personalBusiness = personalSummary.totalBusiness
+  const personalRDBusiness = personalSummary.rdBusiness
+  const personalFDBusiness = personalSummary.fdBusiness
+  const personalPensionBusiness = personalSummary.pensionBusiness
+  const personalCollections = personalBusiness
+  const personalActivePolicies = personalPolicies.filter(p => p.status === 'active').length
 
-  // 2. Direct Downline Business (sum of Personal Business closed by direct children)
+  // 2. Direct Downline Business (credited events for direct children)
   let directDownlineBusiness = 0
   directDownline.forEach(child => {
-    const childPols = policiesByAgent.get(child.id) || []
-    childPols.forEach(p => {
-      const b = calculatePolicyBusiness(p)
-      directDownlineBusiness += b.businessAmount
-    })
+    const childSum = summarizeAgentBusiness({ events: canonicalEvents, agentId: child.id, month, year })
+    directDownlineBusiness += childSum.totalBusiness
   })
+  directDownlineBusiness = Math.round(directDownlineBusiness * 100) / 100
 
-  // 3. Network Business (Personal + all descendants)
-  let totalNetworkBusiness = personalBusiness
-  let networkRDBusiness = personalRDBusiness
-  let networkFDBusiness = personalFDBusiness
-  let networkCollections = personalCollections
+  // 3. Network Business (Personal + all descendants — single-counted per credited event)
+  const networkSummary = summarizeAgentBusiness({
+    events: canonicalEvents,
+    agentId: null,
+    month,
+    year,
+  })
+  const totalNetworkBusiness = networkSummary.totalBusiness
+  const networkRDBusiness = networkSummary.rdBusiness
+  const networkFDBusiness = networkSummary.fdBusiness
+  const networkPensionBusiness = networkSummary.pensionBusiness
+  const networkCollections = totalNetworkBusiness
+
   let totalNetworkPolicies = personalPolicies.length
   let networkActivePolicies = personalActivePolicies
-
   const networkPolicies = [...personalPolicies]
 
   allDescendants.forEach(desc => {
     const descPols = policiesByAgent.get(desc.id) || []
     descPols.forEach(p => {
       networkPolicies.push(p)
-      const b = calculatePolicyBusiness(p)
-      totalNetworkBusiness += b.businessAmount
-      if (b.isRD) networkRDBusiness += b.businessAmount
-      else networkFDBusiness += b.businessAmount
-      networkCollections += b.collectionsAmount
       if (p.status === 'active') networkActivePolicies += 1
       totalNetworkPolicies += 1
     })
@@ -240,29 +264,35 @@ export function calculateAgentBusinessMetrics({
     .filter(c => (c.agentId || c.agent_id) === agentId)
     .reduce((sum, c) => sum + (Number(c.amount) || 0), 0)
 
-  // Payments collected for this agent's business
-  const agentPayments = payments.filter(pm => {
-    return (pm.agentId || pm.agent_id) === agentId
-  })
-  const recordedPaymentsSum = agentPayments.reduce((sum, pm) => sum + (Number(pm.amount) || 0), 0)
-  const finalCollections = recordedPaymentsSum > 0 ? recordedPaymentsSum : personalCollections
+  // Period collections across the network or personal payments
+  const finalCollections = personalCollections
 
   return {
     agent,
     directDownlineCount: directDownline.length,
     networkDownlineCount: allDescendants.length,
-    
-    // Core Business Metrics
+    directDownlineIds,
+
+    // Core Business Metrics (payment-attributed)
     totalBusinessGenerated: personalBusiness,
     personalBusiness,
     directDownlineBusiness,
     totalNetworkBusiness,
 
+    // Fresh Business (selected period or current IST month)
+    freshBusiness: personalSummary.freshBusiness,
+    freshRdBusiness: personalSummary.freshRdBusiness,
+    freshFdBusiness: personalSummary.freshFdBusiness,
+    freshPensionBusiness: personalSummary.freshPensionBusiness,
+    networkFreshBusiness: networkSummary.freshBusiness,
+
     // Plan Type Breakdowns
     personalRDBusiness,
     personalFDBusiness,
+    personalPensionBusiness,
     networkRDBusiness,
     networkFDBusiness,
+    networkPensionBusiness,
 
     // Policy & Customer Counts
     personalPoliciesCount: personalPolicies.length,
@@ -273,13 +303,16 @@ export function calculateAgentBusinessMetrics({
 
     // Financial Flow
     totalCollections: finalCollections,
+    networkCollections,
     totalCommissionGenerated,
 
-    // Lists
+    // Supporting event rows & lists
+    personalEvents: personalSummary.items,
+    networkEvents: networkSummary.items,
     directDownline,
     allDescendants,
     personalPolicies,
-    networkPolicies
+    networkPolicies,
   }
 }
 
@@ -288,17 +321,29 @@ export function calculateAgentBusinessMetrics({
  */
 export function generateDownlineTable({
   rootAgentId,
+  rootId = null,
   allProfiles = [],
   policies = [],
+  payments = [],
   customers = [],
-  hierarchyMap = null
+  hierarchyMap = null,
+  month = null,
+  year = null,
 }) {
+  const effectiveRootId = rootAgentId || rootId
   const map = hierarchyMap || buildHierarchyMap(allProfiles)
-  const rootAgent = map.byId.get(rootAgentId)
+  const rootAgent = map.byId.get(effectiveRootId)
   if (!rootAgent) return []
 
-  const allDescendants = map.getAllDescendants(rootAgentId)
+  const allDescendants = map.getAllDescendants(effectiveRootId)
   const targets = [rootAgent, ...allDescendants]
+  const networkIds = new Set(targets.map((t) => t.id))
+
+  const canonicalEvents = extractCanonicalBusinessEvents({
+    policies,
+    payments,
+    allowedAgentIds: networkIds,
+  })
 
   // Policies map
   const policiesByAgent = new Map()
@@ -320,42 +365,32 @@ export function generateDownlineTable({
 
   return targets.map(agent => {
     const aid = agent.id
-    const level = map.getHierarchyLevel(aid, rootAgentId)
+    const level = map.getHierarchyLevel(aid, effectiveRootId)
     const directChildren = map.getDirectChildren(aid)
     const descendants = map.getAllDescendants(aid)
 
-    // Personal policies
     const ownPols = policiesByAgent.get(aid) || []
-    let personalBiz = 0
-    let rdVol = 0
-    let fdVol = 0
-
-    ownPols.forEach(p => {
-      const b = calculatePolicyBusiness(p)
-      personalBiz += b.businessAmount
-      if (b.isRD) rdVol += b.businessAmount
-      else fdVol += b.businessAmount
-    })
+    const ownSum = summarizeAgentBusiness({ events: canonicalEvents, agentId: aid, month, year })
+    const personalBiz = ownSum.totalBusiness
+    const rdVol = ownSum.rdBusiness
+    const fdVol = ownSum.fdBusiness
+    const pensVol = ownSum.pensionBusiness
 
     // Direct Downline Business
     let directDownlineBiz = 0
     directChildren.forEach(child => {
-      const cPols = policiesByAgent.get(child.id) || []
-      cPols.forEach(p => {
-        const b = calculatePolicyBusiness(p)
-        directDownlineBiz += b.businessAmount
-      })
+      const cSum = summarizeAgentBusiness({ events: canonicalEvents, agentId: child.id, month, year })
+      directDownlineBiz += cSum.totalBusiness
     })
+    directDownlineBiz = Math.round(directDownlineBiz * 100) / 100
 
     // Total Network Business
     let networkBiz = personalBiz
     descendants.forEach(desc => {
-      const dPols = policiesByAgent.get(desc.id) || []
-      dPols.forEach(p => {
-        const b = calculatePolicyBusiness(p)
-        networkBiz += b.businessAmount
-      })
+      const dSum = summarizeAgentBusiness({ events: canonicalEvents, agentId: desc.id, month, year })
+      networkBiz += dSum.totalBusiness
     })
+    networkBiz = Math.round(networkBiz * 100) / 100
 
     // Personal customers
     const custSet = customersByAgent.get(aid) || new Set()
@@ -384,12 +419,202 @@ export function generateDownlineTable({
       totalNetworkBusiness: networkBiz,
       rdBusiness: rdVol,
       fdBusiness: fdVol,
-      totalPolicies: ownPols.length,
+      pensionBusiness: pensVol,
+      totalPolicies: month || year ? ownSum.totalPoliciesCount : ownPols.length,
+      installmentsCount: ownSum.rdInstallmentsCount,
       totalCustomers: custSet.size,
       status: agent.status || 'active',
       joiningDate: agent.createdAt || agent.created_at || '—',
       phone: agent.phone || '—',
       email: agent.email || '—'
+    }
+  })
+}
+
+/**
+ * Safely merges local downline table rows with server-verified hierarchy RPC rows.
+ * - Prevents partial/self-only local results (under strict RLS) from hiding RPC downline agents.
+ * - Deduplicates strictly by stable `agentId`.
+ * - Enforces hierarchy boundaries: when RPC rows are present, local rows outside the RPC set are excluded.
+ * - Recomputes direct/network counts and subtree business directly from RPC hierarchy edges when local rows are incomplete.
+ */
+export function mergeDownlineTableWithRpc({
+  localRows = [],
+  rpcAgents = [],
+  rootAgentId = null,
+  isPeriodFiltered = false,
+} = {}) {
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
+
+  // Deduplicate local rows by stable agentId
+  const localById = new Map()
+  ;(localRows || []).forEach((row) => {
+    const aid = row?.agentId || row?.id
+    if (!aid || localById.has(aid)) return
+    localById.set(aid, row)
+  })
+
+  // Fallback to deduplicated local rows only when RPC returned no agents
+  if (!Array.isArray(rpcAgents) || rpcAgents.length === 0) {
+    return Array.from(localById.values())
+  }
+
+  // Deduplicate RPC agents by stable agentId (preserving hierarchy order)
+  const rpcById = new Map()
+  rpcAgents.forEach((a) => {
+    const aid = a?.agentId || a?.agent_id
+    if (!aid || rpcById.has(aid)) return
+    rpcById.set(aid, {
+      agentId: aid,
+      name: a.name || '—',
+      sponsorCode: a.sponsorCode || a.sponsor_code || '—',
+      rank: Number(a.rank || 1),
+      sponsorId: a.sponsorId || a.sponsor_id || null,
+      depth: Number(a.depth ?? (a.isSelf || a.is_self || aid === rootAgentId ? 0 : 1)),
+      isSelf: Boolean(a.isSelf ?? a.is_self ?? (rootAgentId && aid === rootAgentId)),
+      status: a.status || 'active',
+      rdBusiness: round2(a.rdBusiness ?? a.rd_business ?? 0),
+      fdBusiness: round2(a.fdBusiness ?? a.fd_business ?? 0),
+      pensionBusiness: round2(a.pensionBusiness ?? a.pension_business ?? 0),
+      totalBusiness: round2(a.totalBusiness ?? a.total_business ?? 0),
+      policiesCount: Number(a.policiesCount ?? a.policies_count ?? 0),
+      rdInstallmentsCount: Number(a.rdInstallmentsCount ?? a.rd_installments_count ?? 0),
+    })
+  })
+
+  // Build children adjacency from authoritative RPC hierarchy edges
+  const childrenByParent = new Map()
+  rpcById.forEach((node) => {
+    const pid = node.sponsorId
+    if (pid && pid !== node.agentId && rpcById.has(pid)) {
+      if (!childrenByParent.has(pid)) childrenByParent.set(pid, [])
+      childrenByParent.get(pid).push(node.agentId)
+    }
+  })
+
+  const getRpcDescendants = (startId) => {
+    const descendants = []
+    const visited = new Set([startId])
+    const queue = [...(childrenByParent.get(startId) || [])]
+    while (queue.length > 0) {
+      const currId = queue.shift()
+      if (visited.has(currId)) continue
+      visited.add(currId)
+      const curr = rpcById.get(currId)
+      if (curr) {
+        descendants.push(curr)
+        ;(childrenByParent.get(currId) || []).forEach((childId) => {
+          if (!visited.has(childId)) queue.push(childId)
+        })
+      }
+    }
+    return descendants
+  }
+
+  const pickMeta = (primary, fallback, defaultVal = '—') => {
+    if (primary && primary !== '—') return primary
+    if (fallback && fallback !== '—') return fallback
+    return defaultVal
+  }
+
+  return Array.from(rpcById.values()).map((ra) => {
+    const local = localById.get(ra.agentId) || null
+    const directIds = childrenByParent.get(ra.agentId) || []
+    const directNodes = directIds.map((cid) => rpcById.get(cid)).filter(Boolean)
+    const descendantNodes = getRpcDescendants(ra.agentId)
+
+    const directBiz = round2(directNodes.reduce((s, c) => s + c.totalBusiness, 0))
+    const networkBiz = round2(ra.totalBusiness + descendantNodes.reduce((s, d) => s + d.totalBusiness, 0))
+
+    const parentNode = ra.sponsorId ? rpcById.get(ra.sponsorId) : null
+    const levelNumber = ra.isSelf ? 0 : Number(ra.depth || local?.levelNumber || 1)
+
+    return {
+      agentId: ra.agentId,
+      agentName: pickMeta(ra.name, local?.agentName),
+      sponsorCode: pickMeta(ra.sponsorCode, local?.sponsorCode),
+      rank: ra.rank || local?.rank || 1,
+      rankCode: pickMeta(local?.rankCode, `Rank ${ra.rank || 1}`),
+      directSponsorName: parentNode ? parentNode.name : pickMeta(local?.directSponsorName, null),
+      directSponsorId: parentNode
+        ? (parentNode.sponsorCode !== '—' ? parentNode.sponsorCode : parentNode.agentId)
+        : pickMeta(local?.directSponsorId, null),
+      hierarchyLevel: levelNumber === 0 ? 'Root' : `Level ${levelNumber}`,
+      levelNumber,
+      directDownlineCount: directNodes.length,
+      networkDownlineCount: descendantNodes.length,
+      personalBusiness: ra.totalBusiness,
+      directDownlineBusiness: directBiz,
+      totalNetworkBusiness: networkBiz,
+      rdBusiness: ra.rdBusiness,
+      fdBusiness: ra.fdBusiness,
+      pensionBusiness: ra.pensionBusiness,
+      totalPolicies: isPeriodFiltered
+        ? ra.policiesCount
+        : Math.max(ra.policiesCount, Number(local?.totalPolicies || 0)),
+      installmentsCount: ra.rdInstallmentsCount,
+      totalCustomers: Number(local?.totalCustomers || 0),
+      status: ra.status || local?.status || 'active',
+      joiningDate: pickMeta(local?.joiningDate, null),
+      phone: pickMeta(local?.phone, null),
+      email: pickMeta(local?.email, null),
+    }
+  })
+}
+
+/**
+ * Builds Sheet 3 (Business Details) rows for Excel export.
+ * When `businessEvents` (period-attributed credited payment events) is supplied,
+ * Sheet 3 reconciles 1-to-1 with KPI totals for both By Month and All Time.
+ */
+export function buildBusinessDetailsSheetRows({ businessEvents = null, policiesList = [] } = {}) {
+  if (Array.isArray(businessEvents)) {
+    const seen = new Set()
+    const deduped = []
+    for (const ev of businessEvents) {
+      if (!ev) continue
+      const key = ev.id || ev.paymentId || `${ev.policyId}::${ev.installmentNumber}::${ev.businessDate}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      deduped.push(ev)
+    }
+
+    return deduped.map((ev, idx) => {
+      const cat = ev.category || 'RD'
+      const credit = Math.round((Number(ev.creditAmount ?? ev.credit_amount ?? 0)) * 100) / 100
+      return {
+        'Sr. No.': idx + 1,
+        'Customer ID': ev.customerCode || ev.customerId || '—',
+        'Customer Name': ev.customerName || '—',
+        'Policy / Account Number': ev.policyNumber || '—',
+        'Agent ID': ev.agentId || '—',
+        'Agent Name': ev.agentName || '—',
+        'Plan Type': cat,
+        'Plan Code': ev.planCode || cat,
+        'Credit Event': cat === 'RD' ? `Installment #${ev.installmentNumber || 1}` : 'Deposit Credited',
+        'Business Amount (₹)': Number(credit.toFixed(2)),
+        'Total Paid / Collections (₹)': Number(credit.toFixed(2)),
+        'Business Credit Date': ev.businessDate ? String(ev.businessDate).split('T')[0] : '—',
+        'Status': ev.status || 'completed',
+      }
+    })
+  }
+
+  return (policiesList || []).map((p, idx) => {
+    const b = calculatePolicyBusiness(p)
+    return {
+      'Sr. No.': idx + 1,
+      'Customer ID': p.customerId || p.customer_id || p.customerAccount || '—',
+      'Customer Name': p.customerName || p.customers?.name || '—',
+      'Policy / Account Number': p.policyNumber || p.policy_number || '—',
+      'Agent ID': p.agentId || p.agent_id || '—',
+      'Agent Name': p.agentName || p.profiles?.name || '—',
+      'Plan Type': b.category || (b.isRD ? 'RD' : b.isPension ? 'PENS' : 'FD'),
+      'Plan Code': p.planCode || p.plan_code || '—',
+      'Business Amount (₹)': Number(b.businessAmount.toFixed(2)),
+      'Total Paid / Collections (₹)': Number(b.collectionsAmount.toFixed(2)),
+      'Start / Enrollment Date': p.startDate ? (String(p.startDate).split('T')[0]) : '—',
+      'Policy Status': p.status || 'active',
     }
   })
 }
@@ -434,6 +659,8 @@ export function exportAgentExcelReport({
   metrics,
   downlineTable = [],
   policiesList = [],
+  businessEvents = null,
+  periodLabel = 'All Time',
   rankSummary = [],
   isAgentScope = false
 }) {
@@ -466,6 +693,7 @@ export function exportAgentExcelReport({
     ['APEX MULTISOLUTIONS — AGENT PROFILE & BUSINESS REPORT'],
     ['Generated On:', genDateStr],
     ['Report Scope:', isAgentScope ? 'Authorized Network Downline' : 'Complete Executive Audit'],
+    ['Business Period:', periodLabel],
     [''],
     ['AGENT BASIC INFORMATION', 'VALUE'],
     ['Agent Name', rootAgent?.name || '—'],
@@ -485,6 +713,7 @@ export function exportAgentExcelReport({
     ['Total Network Business (₹)', Number(metrics?.totalNetworkBusiness?.toFixed(2) || 0)],
     ['Total RD Business (₹)', Number(metrics?.networkRDBusiness?.toFixed(2) || 0)],
     ['Total FD Business (₹)', Number(metrics?.networkFDBusiness?.toFixed(2) || 0)],
+    ['Total Pension Business (₹)', Number(metrics?.networkPensionBusiness?.toFixed(2) || 0)],
     ['Total Policies', metrics?.totalPolicies || 0],
     ['Active Policies', metrics?.activePolicies || 0],
     ['Total Network Customers', metrics?.totalCustomers || 0],
@@ -522,25 +751,9 @@ export function exportAgentExcelReport({
   xlsx.utils.book_append_sheet(wb, ws2, 'Complete Downline')
 
   // ───────────────────────────────────────────────────────────────────────────
-  // SHEET 3: Business Details (Policies)
+  // SHEET 3: Business Details (Period-Attributed Credited Business Events)
   // ───────────────────────────────────────────────────────────────────────────
-  const businessRows = policiesList.map((p, idx) => {
-    const b = calculatePolicyBusiness(p)
-    return {
-      'Sr. No.': idx + 1,
-      'Customer ID': p.customerId || p.customer_id || p.customerAccount || '—',
-      'Customer Name': p.customerName || p.customers?.name || '—',
-      'Policy / Account Number': p.policyNumber || p.policy_number || '—',
-      'Agent ID': p.agentId || p.agent_id || '—',
-      'Agent Name': p.agentName || p.profiles?.name || '—',
-      'Plan Type': b.isRD ? 'RD' : 'FD',
-      'Plan Code': p.planCode || p.plan_code || '—',
-      'Business Amount (₹)': Number(b.businessAmount.toFixed(2)),
-      'Total Paid / Collections (₹)': Number(b.collectionsAmount.toFixed(2)),
-      'Start / Enrollment Date': p.startDate ? (String(p.startDate).split('T')[0]) : '—',
-      'Policy Status': p.status || 'active'
-    }
-  })
+  const businessRows = buildBusinessDetailsSheetRows({ businessEvents, policiesList })
 
   const ws3 = xlsx.utils.json_to_sheet(businessRows)
   autoFit(ws3, businessRows)
@@ -559,8 +772,9 @@ export function exportAgentExcelReport({
     'Personal Business (₹)': Number(row.personalBusiness.toFixed(2)),
     'Direct Downline Business (₹)': Number(row.directDownlineBusiness.toFixed(2)),
     'Total Network Business (₹)': Number(row.totalNetworkBusiness.toFixed(2)),
-    'RD Business (₹)': Number(row.rdBusiness.toFixed(2)),
-    'FD Business (₹)': Number(row.fdBusiness.toFixed(2)),
+    'RD Business (₹)': Number((row.rdBusiness || 0).toFixed(2)),
+    'FD Business (₹)': Number((row.fdBusiness || 0).toFixed(2)),
+    'Pension Business (₹)': Number((row.pensionBusiness || 0).toFixed(2)),
     'Total Policies': row.totalPolicies,
     'Total Customers': row.totalCustomers
   }))

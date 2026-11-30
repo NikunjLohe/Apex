@@ -14,6 +14,9 @@ function applyCommissionFilters(query, filters) {
   if (filters.year) q = q.eq('year', filters.year)
   if (filters.status) q = q.eq('status', filters.status)
   if (filters.payoutId) q = q.eq('payout_id', filters.payoutId)
+  if (Array.isArray(filters.payoutIds) && filters.payoutIds.length > 0) {
+    q = q.in('payout_id', filters.payoutIds)
+  }
   return q
 }
 

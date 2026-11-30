@@ -2,8 +2,16 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { useAuth } from '../../contexts/AuthContext'
-import { policiesAPI, commissionsAPI, payoutsAPI, paymentsAPI, customersAPI } from '../../lib/supabase'
+import { policiesAPI, commissionsAPI, payoutsAPI, paymentsAPI, customersAPI, masterDataAPI } from '../../lib/supabase'
 import { useRanks } from '../../contexts/RanksContext'
+import { evaluatePromotionEligibility } from '../../lib/mfa'
+import {
+  extractCanonicalBusinessEvents,
+  summarizeAgentBusiness,
+  getCurrentIstMonthYear,
+  parseIstPeriod,
+} from '../../lib/businessAnalytics'
+import { TotalBusinessDetailModal } from '../../components/dashboard/AgentBusinessDetailModals'
 import { formatINR, fmtDate, toDate } from '../../utils/format'
 import { getPayoutGross, getPayoutTds, getPayoutAdminCharge, getPayoutNet } from '../../utils/payoutHelpers'
 import RankBadge from '../../components/ui/RankBadge'
@@ -19,9 +27,11 @@ export default function MyEarnings() {
   const uid = profile?.uid || profile?.id
   const sponsorCode = profile?.sponsorCode || ''
 
-  // Selected Month & Year for Monthly Agent Performance Summary
-  const [perfMonth, setPerfMonth] = useState(new Date().getMonth() + 1)
-  const [perfYear, setPerfYear] = useState(new Date().getFullYear())
+  // Selected Month & Year for Monthly Agent Performance Summary (IST)
+  const istNow = useMemo(() => getCurrentIstMonthYear(), [])
+  const [perfMonth, setPerfMonth] = useState(istNow.month)
+  const [perfYear, setPerfYear] = useState(istNow.year)
+  const [bizModalMode, setBizModalMode] = useState(null) // null | 'total' | 'fresh'
 
   // Data states
   const [ownPlans, setOwnPlans] = useState([])
@@ -29,6 +39,7 @@ export default function MyEarnings() {
   const [payouts, setPayouts] = useState([])
   const [payments, setPayments] = useState([])
   const [enrolledCustomers, setEnrolledCustomers] = useState([])
+  const [promotionRules, setPromotionRules] = useState(null)
   const [loading, setLoading] = useState(true)
 
   const { getRank, nextRank, config } = useRanks()
@@ -51,13 +62,15 @@ export default function MyEarnings() {
       payoutsAPI.listPayouts({ agentId: uid }).catch(() => []),
       paymentsAPI.listPayments({ agentId: uid }).catch(() => []),
       customersAPI.listCustomers({ enrolledBy: uid }).catch(() => []),
-    ]).then(([polList, commList, payList, pmtList, custList]) => {
+      masterDataAPI.getPromotionRules().catch(() => null),
+    ]).then(([polList, commList, payList, pmtList, custList, promoRes]) => {
       if (!mounted) return
       setOwnPlans(polList || [])
       setCommissions(commList || [])
       setPayouts(payList || [])
       setPayments(pmtList || [])
       setEnrolledCustomers(custList || [])
+      setPromotionRules(promoRes)
       setLoading(false)
     }).catch(err => {
       console.error('Failed to load earnings data:', err)
@@ -66,6 +79,17 @@ export default function MyEarnings() {
 
     return () => { mounted = false }
   }, [uid])
+
+  // Canonical business credit events for own policies & qualifying payments
+  const canonicalEvents = useMemo(
+    () =>
+      extractCanonicalBusinessEvents({
+        policies: ownPlans,
+        payments,
+        allowedAgentIds: uid ? new Set([uid]) : null,
+      }),
+    [ownPlans, payments, uid]
+  )
 
   // Calculations
   const stats = useMemo(() => {
@@ -77,24 +101,33 @@ export default function MyEarnings() {
     const pendingAmount = unpaidComms.reduce((sum, c) => sum + (c.amount || 0), 0)
     const paidAmount = paidComms.reduce((sum, c) => sum + (c.amount || 0), 0)
 
-    // Calculate current month volume sold
-    const currMonth = new Date().getMonth() + 1
-    const currYear = new Date().getFullYear()
+    const { month: currMonth, year: currYear } = getCurrentIstMonthYear()
 
-    const monthPlans = ownPlans.filter(p => {
-      const start = toDate(p.startDate || p.createdAt)
-      if (!start || isNaN(start.getTime())) return false
-      return (start.getMonth() + 1 === currMonth) && (start.getFullYear() === currYear)
+    const periodAware = summarizeAgentBusiness({
+      events: canonicalEvents,
+      agentId: uid,
+      month: null,
+      year: null,
+      freshMonth: currMonth,
+      freshYear: currYear,
     })
 
-    const monthlyBusinessVolume = monthPlans.reduce((sum, p) => {
-      const isRD = (p.planType || p.type || p.planCode || '').toLowerCase().startsWith('rd')
-      return sum + (isRD ? ((p.monthlyAmount || p.installmentAmount || 0) * 12) : (p.fdAmount || 0))
-    }, 0)
+    const monthlyBusinessVolume = periodAware.freshBusiness
+    const lifetimeBusinessVolume = periodAware.totalBusiness
+
+    // Unaltered Promotion BV evaluation (preserves existing promotion target rules)
+    const promoEval = evaluatePromotionEligibility({
+      agent: profile,
+      policies: ownPlans,
+      allProfiles: [],
+      promotionRules: promotionRules || {},
+      ranksList: config?.RANKS,
+    })
+    const promotionBusinessVolume = promoEval?.businessAchieved ?? 0
 
     // Current Month Commissions Income
     const currentMonthIncome = commissions
-      .filter(c => c.month === currMonth && c.year === currYear)
+      .filter(c => Number(c.month) === currMonth && Number(c.year) === currYear && c.status !== 'reversed')
       .reduce((sum, c) => sum + (c.amount || 0), 0)
 
     // Sort payouts by date descending
@@ -105,12 +138,6 @@ export default function MyEarnings() {
     })
 
     const lastPayout = sortedPayouts.find(p => p.status === 'paid')
-
-    // Lifetime Business Volume
-    const lifetimeBusinessVolume = ownPlans.reduce((sum, p) => {
-      const isRD = (p.planType || p.type || p.planCode || '').toLowerCase().startsWith('rd')
-      return sum + (isRD ? ((p.monthlyAmount || p.installmentAmount || 0) * 12) : (p.fdAmount || 0))
-    }, 0)
 
     // Recent Policies sold
     const recentPolicies = [...ownPlans]
@@ -123,10 +150,8 @@ export default function MyEarnings() {
       .slice(0, 5)
 
     // 4 Summary cards calculations
-    const lifetimeCommission = commissions.reduce((sum, c) => sum + (c.amount || 0), 0)
-    const thisMonthCommission = commissions
-      .filter(c => c.month === currMonth && c.year === currYear)
-      .reduce((sum, c) => sum + (c.amount || 0), 0)
+    const lifetimeCommission = commissions.filter(c => c.status !== 'reversed').reduce((sum, c) => sum + (c.amount || 0), 0)
+    const thisMonthCommission = currentMonthIncome
     const pendingCommission = pendingAmount
     const paidCommission = paidAmount
 
@@ -136,6 +161,7 @@ export default function MyEarnings() {
       monthlyBusinessVolume,
       currentMonthIncome,
       lifetimeBusinessVolume,
+      promotionBusinessVolume,
       lastPayout,
       sortedPayouts,
       recentPolicies,
@@ -145,44 +171,39 @@ export default function MyEarnings() {
       pendingCommission,
       paidCommission,
     }
-  }, [commissions, payouts, ownPlans, enrolledCustomers, loading])
+  }, [commissions, payouts, ownPlans, enrolledCustomers, canonicalEvents, uid, profile, promotionRules, config?.RANKS, loading])
 
-  // ── MONTHLY PERFORMANCE COMPUTATION ──────────────────────────────────────────
+  // ── MONTHLY PERFORMANCE COMPUTATION (Payment-attributed to perfMonth/perfYear) ──
   const monthlyPerformance = useMemo(() => {
     if (loading) return null
 
-    // Helper date comparison for target month & year
     const matchMonthYear = (rawDate) => {
-      const d = toDate(rawDate)
-      if (!d || isNaN(d.getTime())) return false
-      return d.getMonth() + 1 === perfMonth && d.getFullYear() === perfYear
+      const p = parseIstPeriod(rawDate)
+      if (!p) return false
+      return p.month === perfMonth && p.year === perfYear
     }
 
-    // 1. Policies created in selected month
-    const monthPlans = ownPlans.filter(p => matchMonthYear(p.startDate || p.createdAt))
-
-    let rdCount = 0, fdCount = 0, pensionCount = 0
-    let rdBusiness = 0, fdBusiness = 0, pensionBusiness = 0
-
-    monthPlans.forEach(p => {
-      const typeStr = (p.planType || p.type || p.planCode || '').toUpperCase()
-      if (typeStr.startsWith('RD')) {
-        rdCount++
-        rdBusiness += Number(p.monthlyAmount || p.installmentAmount || p.amount || 0)
-      } else if (typeStr.startsWith('PENS')) {
-        pensionCount++
-        pensionBusiness += Number(p.fdAmount || p.monthlyAmount || p.installmentAmount || p.amount || 0)
-      } else {
-        fdCount++
-        fdBusiness += Number(p.fdAmount || p.amount || 0)
-      }
+    // 1. Canonical business credits in selected month/year
+    const periodSummary = summarizeAgentBusiness({
+      events: canonicalEvents,
+      agentId: uid,
+      month: perfMonth,
+      year: perfYear,
+      freshMonth: perfMonth,
+      freshYear: perfYear,
     })
 
-    const totalPolicies = monthPlans.length
-    const totalBusiness = rdBusiness + fdBusiness + pensionBusiness
+    const rdCount = periodSummary.rdPoliciesCount
+    const fdCount = periodSummary.fdPoliciesCount
+    const pensionCount = periodSummary.pensionPoliciesCount
+    const rdBusiness = periodSummary.rdBusiness
+    const fdBusiness = periodSummary.fdBusiness
+    const pensionBusiness = periodSummary.pensionBusiness
+    const totalBusiness = periodSummary.totalBusiness
+    const totalPolicies = periodSummary.totalPoliciesCount
 
     // 2. Commission Summary reading ALREADY-CALCULATED ledger docs (no recalculation)
-    const monthComms = commissions.filter(c => c.month === perfMonth && c.year === perfYear && c.status !== 'reversed')
+    const monthComms = commissions.filter(c => Number(c.month) === perfMonth && Number(c.year) === perfYear && c.status !== 'reversed')
 
     let directComm = 0, gapComm = 0, uplineComm = 0, grossComm = 0
 
@@ -205,28 +226,27 @@ export default function MyEarnings() {
 
     // 3. Activity Summary
     const monthCustomers = enrolledCustomers.filter(c => matchMonthYear(c.createdAt))
+    const monthPoliciesCreated = ownPlans.filter(p => matchMonthYear(p.startDate || p.createdAt))
     const monthPayments = payments.filter(p => matchMonthYear(p.paidDate || p.createdAt))
 
-    // 4. Policy Details for selected month
-    const policyDetails = monthPlans.map(p => {
-      const isRD = (p.planType || p.type || p.planCode || '').toUpperCase().startsWith('RD')
-      const busAmt = isRD ? Number(p.monthlyAmount || p.installmentAmount || 0) : Number(p.fdAmount || 0)
-      const payAmt = Number(p.totalPaid || p.monthlyAmount || p.installmentAmount || p.fdAmount || 0)
-
-      // Find matched commission for this policy
-      const matchedComms = monthComms.filter(c => c.policyNumber === p.policyNumber || c.policyId === p.id)
+    // 4. Credited Installment / Policy Details for selected month
+    const policyDetails = periodSummary.items.map(ev => {
+      const matchedComms = monthComms.filter(
+        c => (c.paymentId && ev.paymentId && c.paymentId === ev.paymentId) ||
+             (!c.paymentId && (c.policyNumber === ev.policyNumber || c.policyId === ev.policyId))
+      )
       const earned = matchedComms.reduce((sum, c) => sum + Number(c.amount || 0), 0)
-      const commStatus = matchedComms.length > 0 ? matchedComms[0].status : (p.status || 'unpaid')
+      const commStatus = matchedComms.length > 0 ? matchedComms[0].status : (ev.status || 'completed')
 
       return {
-        id: p.id,
-        policyNumber: p.policyNumber || p.planAccountNumber || '—',
-        customerName: p.customerName || '—',
-        planCode: p.type || p.planCode || '—',
-        planType: p.planType || (isRD ? 'RD' : 'FD'),
-        startDate: p.startDate ? fmtDate(p.startDate) : '—',
-        businessAmount: busAmt,
-        paymentAmount: payAmt,
+        id: ev.id,
+        policyNumber: ev.policyNumber || '—',
+        customerName: ev.customerName || '—',
+        planCode: ev.planCode || '—',
+        planType: ev.category === 'RD' ? `RD · #${ev.installmentNumber || 1}` : ev.category,
+        startDate: ev.businessDate ? fmtDate(ev.businessDate) : '—',
+        businessAmount: ev.creditAmount,
+        paymentAmount: ev.creditAmount,
         commissionEarned: earned,
         commissionStatus: commStatus
       }
@@ -237,11 +257,11 @@ export default function MyEarnings() {
       rdBusiness, fdBusiness, pensionBusiness, totalBusiness,
       directComm, gapComm, uplineComm, grossComm, tds, adminCharge, netComm,
       customersAddedCount: monthCustomers.length,
-      policiesCreatedCount: totalPolicies,
+      policiesCreatedCount: monthPoliciesCreated.length,
       paymentsCount: monthPayments.length,
       policyDetails
     }
-  }, [ownPlans, commissions, enrolledCustomers, payments, perfMonth, perfYear, loading])
+  }, [canonicalEvents, uid, commissions, enrolledCustomers, ownPlans, payments, perfMonth, perfYear, loading])
 
   // ── EXPORT PAYOUT EXCEL FOR AGENT ──────────────────────────────────────────────
   const handleExportAgentPayoutExcel = () => {
@@ -360,13 +380,13 @@ export default function MyEarnings() {
             <div className="mb-2 flex items-center justify-between text-xs font-semibold">
               <span className="text-ink-2">Next Promotion Target: {next.code}</span>
               <span className="text-ink-1 font-mono">
-                {formatINR(stats.lifetimeBusinessVolume)} / {formatINR(next.promoTarget || 0)}
+                {formatINR(stats.promotionBusinessVolume || 0)} / {formatINR(next.promoTarget || 0)}
               </span>
             </div>
             <div className="w-full bg-navy-2 rounded-full h-2 overflow-hidden border border-navy-4">
               <div 
                 className="bg-gold h-2 rounded-full transition-all duration-300" 
-                style={{ width: `${Math.min(100, next.promoTarget ? (stats.lifetimeBusinessVolume / next.promoTarget) * 100 : 100)}%` }} 
+                style={{ width: `${Math.min(100, next.promoTarget ? ((stats.promotionBusinessVolume || 0) / next.promoTarget) * 100 : 100)}%` }} 
               />
             </div>
           </div>
@@ -391,23 +411,31 @@ export default function MyEarnings() {
           <p className="text-lg font-bold text-ink-1 font-serif">{formatINR(stats.currentMonthIncome)}</p>
         </div>
 
-        <div className="card p-4 space-y-1">
+        <button
+          type="button"
+          onClick={() => setBizModalMode('total')}
+          className="card p-4 space-y-1 text-left hover:border-gold/50 hover:bg-navy-2/40 transition-colors cursor-pointer"
+        >
           <span className="flex h-8 w-8 items-center justify-center rounded bg-navy-4 text-gold-1 border border-navy-4">
             <ITrophy size={18} />
           </span>
-          <p className="text-[10px] uppercase font-bold text-ink-2 tracking-wide">Lifetime Business Volume</p>
+          <p className="text-[10px] uppercase font-bold text-ink-2 tracking-wide">Total Business (All Time)</p>
           <p className="text-lg font-bold text-ink-1 font-serif">
             {formatINR(stats.lifetimeBusinessVolume)}
           </p>
-        </div>
+        </button>
 
-        <div className="card p-4 space-y-1">
+        <button
+          type="button"
+          onClick={() => setBizModalMode('fresh')}
+          className="card p-4 space-y-1 text-left hover:border-sky-400/50 hover:bg-navy-2/40 transition-colors cursor-pointer"
+        >
           <span className="flex h-8 w-8 items-center justify-center rounded bg-[#8FA382]/10 text-[#7A8E6E] border border-[#8FA382]/25">
             <IShield size={18} />
           </span>
-          <p className="text-[10px] uppercase font-bold text-ink-2 tracking-wide">Monthly BV (Current)</p>
+          <p className="text-[10px] uppercase font-bold text-ink-2 tracking-wide">Fresh Business (Current Month)</p>
           <p className="text-lg font-bold text-ink-1 font-serif">{formatINR(stats.monthlyBusinessVolume)}</p>
-        </div>
+        </button>
       </div>
 
       {/* Recent Policies and Customers */}
@@ -730,7 +758,7 @@ export default function MyEarnings() {
                       <th>Customer Name</th>
                       <th>Plan Code</th>
                       <th>Plan Type</th>
-                      <th>Start Date</th>
+                      <th>Credit Date</th>
                       <th className="text-right">Business Amount</th>
                       <th className="text-right">Payment Amount</th>
                       <th className="text-right">Commission Earned</th>
@@ -757,7 +785,7 @@ export default function MyEarnings() {
                 </table>
               </div>
             ) : (
-              <p className="text-xs text-ink-2 italic py-4 text-center">No policies created in the selected month/year.</p>
+              <p className="text-xs text-ink-2 italic py-4 text-center">No credited policies or installments in the selected month/year.</p>
             )}
           </div>
         </div>
@@ -1037,6 +1065,21 @@ export default function MyEarnings() {
           </div>
         </div>
       )}
+
+      <TotalBusinessDetailModal
+        open={bizModalMode === 'total' || bizModalMode === 'fresh'}
+        onClose={() => setBizModalMode(null)}
+        mode={bizModalMode === 'fresh' ? 'fresh' : 'total'}
+        agentId={uid}
+        agentName={profile?.name}
+        agentCode={sponsorCode}
+        periodMode={bizModalMode === 'fresh' ? 'month' : 'all'}
+        selectedMonth={istNow.month}
+        selectedYear={istNow.year}
+        yearOptions={[istNow.year - 1, istNow.year, istNow.year + 1]}
+        localPolicies={ownPlans}
+        localPayments={payments}
+      />
 
     </div>
   )

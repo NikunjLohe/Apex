@@ -23,6 +23,7 @@ import {
 import ChangeEmailModal from '../../components/ChangeEmailModal'
 import GenealogyTree from '../../components/ui/GenealogyTree'
 import { computeEarnings } from '../../lib/earnings'
+import { evaluatePromotionEligibility } from '../../lib/mfa'
 import {
   buildHierarchyMap,
   calculatePolicyBusiness,
@@ -52,6 +53,7 @@ export default function MemberDetail() {
   const [allCustomers, setAllCustomers] = useState([])
   const [allPayments, setAllPayments] = useState([])
   const [allCommissions, setAllCommissions] = useState([])
+  const [promotionRules, setPromotionRules] = useState(null)
 
   // Actions state
   const [updatingStatus, setUpdatingStatus] = useState(false)
@@ -120,13 +122,14 @@ export default function MemberDetail() {
         setM(profile)
 
         // 3. Fetch all related collections in parallel
-        const [branchList, profilesList, policiesList, custList, paymentsList, commList] = await Promise.all([
+        const [branchList, profilesList, policiesList, custList, paymentsList, commList, promoRes] = await Promise.all([
           masterDataAPI.listBranches().catch(() => []),
           profilesAPI.listProfiles().catch(() => []),
           policiesAPI.listPolicies().catch(() => []),
           customersAPI.listCustomers().catch(() => []),
           paymentsAPI.listPayments().catch(() => []),
-          commissionsAPI.listCommissions().catch(() => [])
+          commissionsAPI.listCommissions().catch(() => []),
+          masterDataAPI.getPromotionRules().catch(() => null),
         ])
 
         if (cancelled) return
@@ -137,6 +140,7 @@ export default function MemberDetail() {
         setAllCustomers(custList || [])
         setAllPayments(paymentsList || [])
         setAllCommissions(commList || [])
+        setPromotionRules(promoRes)
 
         // Resolve sponsor
         const sponsorId = profile.sponsorId || profile.sponsor_id || profile.referredBy
@@ -186,10 +190,22 @@ export default function MemberDetail() {
       rootAgentId: m.id,
       allProfiles,
       policies: allPolicies,
+      payments: allPayments,
       customers: allCustomers,
       hierarchyMap
     })
-  }, [m, hierarchyMap, allProfiles, allPolicies, allCustomers])
+  }, [m, hierarchyMap, allProfiles, allPolicies, allPayments, allCustomers])
+
+  const promoEval = useMemo(() => {
+    if (!m) return null
+    return evaluatePromotionEligibility({
+      agent: m,
+      policies: allPolicies,
+      allProfiles,
+      promotionRules: promotionRules || {},
+      ranksList: config?.RANKS,
+    })
+  }, [m, allPolicies, allProfiles, promotionRules, config?.RANKS])
 
   // Rank-wise Summary
   const rankSummary = useMemo(() => {
@@ -213,11 +229,12 @@ export default function MemberDetail() {
     const baseList = bizScope === 'personal' ? metrics.personalPolicies : metrics.networkPolicies
 
     return baseList.filter(p => {
-      const b = calculatePolicyBusiness(p)
+      const b = calculatePolicyBusiness(p, allPayments)
       
       // Plan type filter
       if (bizPlanType === 'RD' && !b.isRD) return false
-      if (bizPlanType === 'FD' && !b.isFD) return false
+      if (bizPlanType === 'FD' && !b.isFD && !b.isPension) return false
+      if (bizPlanType === 'PENS' && !b.isPension) return false
 
       // Plan code filter
       const pCode = p.planCode || p.plan_code
@@ -249,7 +266,7 @@ export default function MemberDetail() {
 
       return true
     })
-  }, [metrics, bizScope, bizPlanType, bizPlanCode, bizStatus, bizAgentFilter, bizFromDate, bizToDate, bizSearch])
+  }, [metrics, allPayments, bizScope, bizPlanType, bizPlanCode, bizStatus, bizAgentFilter, bizFromDate, bizToDate, bizSearch])
 
   // Paginated Business History
   const paginatedBusinessHistory = useMemo(() => {
@@ -553,14 +570,14 @@ export default function MemberDetail() {
                 </span>
               </div>
 
-              {/* FD Business */}
+              {/* FD & Pension Business */}
               <div className="card p-4 bg-navy-3 border-navy-4 flex flex-col justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-ink-2">Total FD Volume</span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-ink-2">Total FD &amp; Pension Volume</span>
                 <span className="font-serif text-base font-bold text-ink-1 mt-2">
-                  {formatINR(metrics?.networkFDBusiness || 0)}
+                  {formatINR((metrics?.networkFDBusiness || 0) + (metrics?.networkPensionBusiness || 0))}
                 </span>
                 <span className="text-[10px] text-ink-2 mt-1">
-                  Personal FD: {formatINR(metrics?.personalFDBusiness || 0)}
+                  FD: {formatINR(metrics?.personalFDBusiness || 0)} &middot; PENS: {formatINR(metrics?.personalPensionBusiness || 0)}
                 </span>
               </div>
 
@@ -747,13 +764,13 @@ export default function MemberDetail() {
                   <div>
                     <div className="flex justify-between items-center mb-1 text-ink-2">
                       <span>Target: <strong>{next.code} ({next.name})</strong></span>
-                      <span className="font-mono">{formatINR(metrics?.totalNetworkBusiness || 0)} / {formatINR(next.promoTarget || 0)}</span>
+                      <span className="font-mono">{formatINR(promoEval?.businessAchieved ?? 0)} / {formatINR(promoEval?.businessTarget || next.promoTarget || 0)}</span>
                     </div>
                     <div className="h-2 w-full bg-navy-4 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-gold transition-all duration-500"
                         style={{
-                          width: `${Math.min(100, next.promoTarget ? ((metrics?.totalNetworkBusiness || 0) / next.promoTarget) * 100 : 100)}%`
+                          width: `${Math.min(100, (promoEval?.businessTarget || next.promoTarget) ? ((promoEval?.businessAchieved ?? 0) / (promoEval?.businessTarget || next.promoTarget)) * 100 : 100)}%`
                         }}
                       />
                     </div>
@@ -771,7 +788,7 @@ export default function MemberDetail() {
                     <div className="flex justify-between">
                       <span className="text-ink-2">Promotional Gap:</span>
                       <span className="font-mono font-bold text-ok">
-                        {formatINR(Math.max(0, (next.promoTarget || 0) - (metrics?.totalNetworkBusiness || 0)))} remaining
+                        {formatINR(Math.max(0, (promoEval?.businessTarget || next.promoTarget || 0) - (promoEval?.businessAchieved ?? 0)))} remaining
                       </span>
                     </div>
                   </div>
@@ -929,7 +946,7 @@ export default function MemberDetail() {
                 </thead>
                 <tbody>
                   {paginatedBusinessHistory.map(p => {
-                    const b = calculatePolicyBusiness(p)
+                    const b = calculatePolicyBusiness(p, allPayments)
                     return (
                       <tr key={p.id}>
                         <td className="font-mono font-bold text-gold">
