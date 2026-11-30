@@ -731,60 +731,78 @@ test('Scenario 16: calculateMonthlyMfaBatch supports normalized record snapshots
   assert.equal(res.byAgentId[ao.id].agentStatusSnapshot, 'active')
 })
 
-test('Scenario 17: RD counts only paid monthly installment per payment month (never x12) across Nov & Dec', () => {
+test('Scenario 17: RD MFA counts ONLY fresh business (Installment #1, never x12) in Nov; Dec renewal gets 0 unless fresh sale occurs', () => {
   const adm = agent('adm-rd', 'KB03099', 3, null)
   const am = agent('am-rd', 'KB02099', 2, adm.id)
   const ao = agent('ao-rd', 'KB01099', 1, am.id)
 
-  const rdPol = policy({
-    id: 'p-rd-3y',
-    number: 'APEX-RD-3Y-1',
+  const rd1y = policy({
+    id: 'p-rd-1y-17',
+    number: 'APEX-RD-1Y-17',
     agentId: ao.id,
-    planCode: 'RD3Y',
+    planCode: 'RD1Y',
     planType: 'RD',
-    policyYear: 3,
-    monthlyAmount: 5000,
-    totalPaid: 10000,
+    policyYear: 1,
+    monthlyAmount: 10000,
+    totalPaid: 20000,
     paidInstallments: 2,
     startDate: '2026-11-28',
     createdAt: '2026-11-28T10:00:00Z',
   })
 
+  // Fresh RD3Y sold in December -> earns Dec MFA from fresh business only
+  const decFreshRd = policy({
+    id: 'p-rd-3y-dec',
+    number: 'APEX-RD-3Y-DEC',
+    agentId: ao.id,
+    planCode: 'RD3Y',
+    planType: 'RD',
+    policyYear: 3,
+    monthlyAmount: 5000,
+    totalPaid: 5000,
+    paidInstallments: 1,
+    startDate: '2026-12-12',
+    createdAt: '2026-12-12T10:00:00Z',
+  })
+
   const pays = [
-    { id: 'pay-rd-1', policyId: rdPol.id, installmentNumber: 1, amount: 5000, paidDate: '2026-11-28T00:00:00Z', status: 'completed' },
-    { id: 'pay-rd-2', policyId: rdPol.id, installmentNumber: 2, amount: 5000, paidDate: '2026-12-10T00:00:00Z', status: 'completed' },
-    { id: 'pay-rd-3-rev', policyId: rdPol.id, installmentNumber: 3, amount: 5000, paidDate: '2026-12-12T00:00:00Z', status: 'reversed' },
+    { id: 'pay-rd-1', policyId: rd1y.id, installmentNumber: 1, amount: 10000, paidDate: '2026-11-28T00:00:00Z', status: 'completed' },
+    { id: 'pay-rd-2', policyId: rd1y.id, installmentNumber: 2, amount: 10000, paidDate: '2026-12-10T00:00:00Z', status: 'completed' },
+    { id: 'pay-rd-dec-fresh', policyId: decFreshRd.id, installmentNumber: 1, amount: 5000, paidDate: '2026-12-12T00:00:00Z', status: 'completed' },
   ]
 
   const nov = calculateMonthlyMfaBatch({
     profiles: [ao, am, adm],
-    policies: [rdPol],
+    policies: [rd1y, decFreshRd],
     payments: pays,
     month: 11,
     year: 2026,
     referenceDate: REF_DATE,
   })
-  assert.equal(nov.byAgentId[ao.id].ownBusinessTotal, 5000)
-  assert.equal(nov.byAgentId[ao.id].ownMfaCreditApplied, 5000)
+  // Nov: RD1Y 10,000 inst #1 -> 25% = 2,500 MFA credit (never x12)
+  assert.equal(nov.byAgentId[ao.id].ownBusinessTotal, 10000)
+  assert.equal(nov.byAgentId[ao.id].ownMfaCreditApplied, 2500)
   assert.equal(nov.byAgentId[ao.id].contributionsCount, 1)
 
   const dec = calculateMonthlyMfaBatch({
     profiles: [ao, am, adm],
-    policies: [rdPol],
+    policies: [rd1y, decFreshRd],
     payments: pays,
     month: 12,
     year: 2026,
     referenceDate: new Date('2026-12-15T10:00:00Z'),
   })
+  // Dec: rd1y inst #2 contributes 0 MFA; only decFreshRd inst #1 (5,000 * 100% = 5,000) counts
   assert.equal(dec.byAgentId[ao.id].ownBusinessTotal, 5000)
   assert.equal(dec.byAgentId[ao.id].ownMfaCreditApplied, 5000)
   assert.equal(dec.byAgentId[ao.id].contributionsCount, 1)
-  assert.equal(dec.byAgentId[ao.id].contributions[0].installmentNumber, 2)
+  assert.equal(dec.byAgentId[ao.id].contributions[0].policyNumber, 'APEX-RD-3Y-DEC')
+  assert.equal(dec.byAgentId[ao.id].contributions[0].installmentNumber, 1)
   assertConservation(nov)
   assertConservation(dec)
 })
 
-test('Scenario 18: Same RD policy paying 2 installments in the SAME month counts BOTH installments + cascades & exports cleanly', () => {
+test('Scenario 18: Same RD policy paying inst #1 and #2 in the SAME month gets MFA ONLY on inst #1 + IST midnight check on fresh #1', () => {
   const am = agent('am-same', 'KB02088', 2, null)
   const ao = agent('ao-same', 'KB01088', 1, am.id)
 
@@ -802,7 +820,8 @@ test('Scenario 18: Same RD policy paying 2 installments in the SAME month counts
     createdAt: '2026-11-15T10:00:00Z',
   })
 
-  // Plus big RD5Y with 2 installments in Nov to trigger cascading on Installment #2!
+  // Big RD5Y where Inst #1 alone (₹60,000) fills AO ₹50k and cascades ₹10k to AM,
+  // while same-month Inst #2 (₹60,000) must contribute ₹0 to MFA.
   const rd5y = policy({
     id: 'p-rd-5y',
     number: 'APEX-PLN-BIGRD',
@@ -810,39 +829,53 @@ test('Scenario 18: Same RD policy paying 2 installments in the SAME month counts
     planCode: 'RD5Y',
     planType: 'RD',
     policyYear: 5,
-    monthlyAmount: 40000,
-    totalPaid: 80000,
+    monthlyAmount: 60000,
+    totalPaid: 120000,
     paidInstallments: 2,
     startDate: '2026-11-18',
     createdAt: '2026-11-18T10:00:00Z',
   })
 
+  // Fresh RD1Y whose Inst #1 was paid after IST midnight (2026-11-30T19:00:00Z = Dec 1 00:30 IST)
+  const decMidnightFresh = policy({
+    id: 'p-rd-dec-ist',
+    number: 'APEX-PLN-ISTDEC',
+    agentId: ao.id,
+    planCode: 'RD1Y',
+    planType: 'RD',
+    policyYear: 1,
+    monthlyAmount: 10000,
+    totalPaid: 10000,
+    paidInstallments: 1,
+    startDate: '2026-12-01',
+    createdAt: '2026-11-30T19:00:00Z',
+  })
+
   const pays = [
     { id: 'p24604-1', policyId: rd1y.id, installmentNumber: 1, amount: 1000, paidDate: '2026-11-15T00:00:00Z', status: 'completed' },
     { id: 'p24604-2', policyId: rd1y.id, installmentNumber: 2, amount: 1000, paidDate: '2026-11-16T00:00:00Z', status: 'completed' },
-    { id: 'pbig-1', policyId: rd5y.id, installmentNumber: 1, amount: 40000, paidDate: '2026-11-18T00:00:00Z', status: 'completed' },
-    { id: 'pbig-2', policyId: rd5y.id, installmentNumber: 2, amount: 40000, paidDate: '2026-11-22T00:00:00Z', status: 'completed' },
-    // IST midnight check: 2026-11-30T19:00:00Z = 2026-12-01 00:30 IST -> must fall in December, NOT November
-    { id: 'p24604-3', policyId: rd1y.id, installmentNumber: 3, amount: 1000, paidDate: '2026-11-30T19:00:00Z', status: 'completed' },
+    { id: 'pbig-1', policyId: rd5y.id, installmentNumber: 1, amount: 60000, paidDate: '2026-11-18T00:00:00Z', status: 'completed' },
+    { id: 'pbig-2', policyId: rd5y.id, installmentNumber: 2, amount: 60000, paidDate: '2026-11-22T00:00:00Z', status: 'completed' },
+    { id: 'pist-1', policyId: decMidnightFresh.id, installmentNumber: 1, amount: 10000, paidDate: '2026-11-30T19:00:00Z', status: 'completed' },
   ]
 
   const nov = calculateMonthlyMfaBatch({
     profiles: [ao, am],
-    policies: [rd1y, rd5y],
+    policies: [rd1y, rd5y, decMidnightFresh],
     payments: pays,
     month: 11,
     year: 2026,
     referenceDate: REF_DATE,
   })
 
-  // Nov AO raw = 1k + 1k + 40k + 40k = 82,000; generated credit = 250 + 250 + 40,000 + 40,000 = 80,500
-  // Applied self = 50,000; Excess cascaded to AM = 30,500
-  assert.equal(nov.byAgentId[ao.id].ownBusinessTotal, 82000)
-  assert.equal(nov.byAgentId[ao.id].ownMfaCreditGenerated, 80500)
+  // Nov AO raw = 1k (inst #1) + 60k (inst #1) = 61,000; generated credit = 250 + 60,000 = 60,250
+  // Applied self = 50,000; Excess cascaded to AM = 10,250 (Inst #2 adds ₹0!)
+  assert.equal(nov.byAgentId[ao.id].ownBusinessTotal, 61000)
+  assert.equal(nov.byAgentId[ao.id].ownMfaCreditGenerated, 60250)
   assert.equal(nov.byAgentId[ao.id].ownMfaCreditApplied, 50000)
-  assert.equal(nov.byAgentId[ao.id].excessCreditPassedUp, 30500)
-  assert.equal(nov.byAgentId[ao.id].contributionsCount, 4)
-  assert.equal(nov.byAgentId[am.id].cascadingMfaCreditReceived, 30500)
+  assert.equal(nov.byAgentId[ao.id].excessCreditPassedUp, 10250)
+  assert.equal(nov.byAgentId[ao.id].contributionsCount, 2)
+  assert.equal(nov.byAgentId[am.id].cascadingMfaCreditReceived, 10250)
   assertConservation(nov)
 
   const traces = filterPolicyTracesForView({
@@ -850,7 +883,7 @@ test('Scenario 18: Same RD policy paying 2 installments in the SAME month counts
     allocationsByPolicy: nov.allocationsByPolicy,
     records: nov.records,
   })
-  assert.equal(traces.length, 4, 'All 4 Nov installment contributions produce distinct trace rows')
+  assert.equal(traces.length, 2, 'Only fresh #1 contributions produce MFA trace rows')
   const contribByAgent = { [ao.id]: nov.byAgentId[ao.id].contributions, [am.id]: nov.byAgentId[am.id].contributions }
   const sheets = buildMfaExcelSheetsData({
     filteredRecords: nov.records,
@@ -859,23 +892,23 @@ test('Scenario 18: Same RD policy paying 2 installments in the SAME month counts
     monthLabel: 'November 2026',
     allocationLabels: {},
   })
-  assert.equal(sheets.contribRows.length, 4)
+  assert.equal(sheets.contribRows.length, 2)
   assert.deepEqual(
-    sheets.contribRows.filter((r) => r['Policy Number'] === 'APEX-PLN-24604').map((r) => r['Installment']).sort(),
-    ['#1', '#2']
+    sheets.contribRows.map((r) => r['Installment']),
+    ['#1', '#1']
   )
 
   const dec = calculateMonthlyMfaBatch({
     profiles: [ao, am],
-    policies: [rd1y, rd5y],
+    policies: [rd1y, rd5y, decMidnightFresh],
     payments: pays,
     month: 12,
     year: 2026,
     referenceDate: new Date('2026-12-05T10:00:00Z'),
   })
-  assert.equal(dec.byAgentId[ao.id].ownBusinessTotal, 1000)
-  assert.equal(dec.byAgentId[ao.id].ownMfaCreditGenerated, 250)
+  assert.equal(dec.byAgentId[ao.id].ownBusinessTotal, 10000)
+  assert.equal(dec.byAgentId[ao.id].ownMfaCreditGenerated, 2500)
   assert.equal(dec.byAgentId[ao.id].contributionsCount, 1)
-  assert.equal(dec.byAgentId[ao.id].contributions[0].installmentNumber, 3)
+  assert.equal(dec.byAgentId[ao.id].contributions[0].policyNumber, 'APEX-PLN-ISTDEC')
   assertConservation(dec)
 })

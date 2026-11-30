@@ -416,7 +416,7 @@ async function main() {
     assert.ok(m6IssueTypes.has('self_referential_cycle'), 'Self-referential loop issue logged without crashing')
     console.log('✓ 7. Live Postgres edge cases verified (2Y=50%, inactive superior skip, self-loop cycle guard, hierarchy audit log)')
 
-    // Scenario 8: Ephemeral RD multi-installment same-month (2099-03) + next-month (2099-04) trigger check
+    // Scenario 8: Ephemeral RD Fresh Business Only (#1 counts, #2 same-month & #3 next-month earn ₹0 MFA; fresh #1 next-month earns MFA)
     await adminSupabase.from('profiles').update({ status: 'active', sponsor_id: null }).eq('id', adm.id)
     await adminSupabase.from('profiles').update({ status: 'active', sponsor_id: adm.id }).eq('id', am.id)
     const { data: rdPol, error: rdErr } = await adminSupabase
@@ -442,10 +442,34 @@ async function main() {
     if (rdErr) throw rdErr
     createdPolicyIds.push(rdPol.id)
 
+    const { data: rdFreshPol, error: rdFreshErr } = await adminSupabase
+      .from('policies')
+      .insert([{
+        policy_number: `TST-RD-F-${tag.slice(-4)}`,
+        customer_id: createdCustomerId,
+        agent_id: ao.id,
+        plan_code: 'RD1Y',
+        plan_type: 'RD',
+        policy_year: 1,
+        total_installments: 12,
+        paid_installments: 1,
+        monthly_amount: 10000,
+        fd_amount: 0,
+        total_paid: 10000,
+        status: 'active',
+        start_date: '2099-04-12',
+        maturity_date: '2100-04-12',
+      }])
+      .select()
+      .single()
+    if (rdFreshErr) throw rdFreshErr
+    createdPolicyIds.push(rdFreshPol.id)
+
     const rdPays = [
       { policy_id: rdPol.id, customer_id: createdCustomerId, agent_id: ao.id, installment_number: 1, amount: 40000, payment_mode: 'cash', receipt_number: `TRD1-${tag.slice(-5)}`, paid_date: '2099-03-10T10:00:00Z', status: 'completed' },
       { policy_id: rdPol.id, customer_id: createdCustomerId, agent_id: ao.id, installment_number: 2, amount: 40000, payment_mode: 'cash', receipt_number: `TRD2-${tag.slice(-5)}`, paid_date: '2099-03-20T10:00:00Z', status: 'completed' },
       { policy_id: rdPol.id, customer_id: createdCustomerId, agent_id: ao.id, installment_number: 3, amount: 40000, payment_mode: 'cash', receipt_number: `TRD3-${tag.slice(-5)}`, paid_date: '2099-04-10T10:00:00Z', status: 'completed' },
+      { policy_id: rdFreshPol.id, customer_id: createdCustomerId, agent_id: ao.id, installment_number: 1, amount: 10000, payment_mode: 'cash', receipt_number: `TRDF-${tag.slice(-5)}`, paid_date: '2099-04-12T10:00:00Z', status: 'completed' },
     ]
     const { error: rdPayErr } = await adminSupabase.from('payments').insert(rdPays)
     if (rdPayErr) throw rdPayErr
@@ -456,12 +480,14 @@ async function main() {
     ])
     const m3Map = Object.fromEntries((m3Recs || []).map((r) => [r.agent_id, r]))
     const m4Map = Object.fromEntries((m4Recs || []).map((r) => [r.agent_id, r]))
-    assert.equal(Number(m3Map[ao.id]?.own_business_total || 0), 80000, 'Both March RD installments must count in March')
-    assert.equal(Number(m3Map[ao.id]?.own_mfa_credit_applied || 0), 50000)
-    assert.equal(Number(m3Map[am.id]?.cascading_mfa_credit_received || 0), 30000, 'Second same-month RD installment cascades excess cleanly')
-    assert.equal(Number(m4Map[ao.id]?.own_business_total || 0), 40000, 'April RD installment must count in April')
-    assert.equal(Number(m4Map[ao.id]?.own_mfa_credit_applied || 0), 40000)
-    console.log('✓ 8. Live Postgres triggers verified RD same-month multi-installment + cross-month installment MFA & cascade')
+    assert.equal(Number(m3Map[ao.id]?.own_business_total || 0), 40000, 'Only March fresh RD inst #1 counts in March (same-month inst #2 earns 0 MFA)')
+    assert.equal(Number(m3Map[ao.id]?.own_mfa_credit_applied || 0), 40000)
+    assert.equal(Number(m3Map[ao.id]?.contributions_count || 0), 1)
+    assert.equal(Number(m3Map[am.id]?.cascading_mfa_credit_received || 0), 0, 'No excess cascade when only inst #1 (₹40k < ₹50k) counts')
+    assert.equal(Number(m4Map[ao.id]?.own_business_total || 0), 10000, 'April renewal inst #3 earns 0 MFA; only April fresh RD1Y inst #1 (₹10k) counts')
+    assert.equal(Number(m4Map[ao.id]?.own_mfa_credit_applied || 0), 2500, 'RD1Y April fresh business earns 25% = ₹2,500 MFA credit')
+    assert.equal(Number(m4Map[ao.id]?.contributions_count || 0), 1)
+    console.log('✓ 8. Live Postgres triggers verified RD fresh-business (#1 only) MFA across same-month and next-month renewals')
   } finally {
     console.log('Cleaning up ephemeral test records...')
     for (const pid of createdPolicyIds) {

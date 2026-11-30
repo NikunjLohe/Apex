@@ -5,7 +5,7 @@
 // - Standalone performance incentive system (separate from commissions/payouts)
 // - Ranks 1–10 (AO to ED) only; Ranks 11–18 have no MFA target/reward
 // - Personal (direct) business brought in the target calendar month/year only
-// - RD amount = initial/monthly installment amount (never x12), once per policy
+// - RD amount = first (1st installment) deposit only (never x12), fresh business once per policy (renewals #2+ earn commission only)
 // - FD/Pension amount = lump-sum deposit, once per policy
 // - Duration-based MFA Credit: 1Y = 25%, 2Y = 50%, 3Y+ = 100%
 // - Achievement >= 100% earns full rank reward; < 100% earns ₹0 (no partials)
@@ -218,37 +218,42 @@ function extractQualifyingMonthContributions({
 
     const completedPays = paymentsByPolicy?.get(p.id) || []
     if (completedPays.length > 0) {
-      completedPays.forEach((pay) => {
-        const bizDate = parseMonthYear(pay.paidDate || pay.paid_date || p.startDate || p.start_date || p.createdAt || p.created_at)
-        if (!bizDate || bizDate.month !== targetMonth || bizDate.year !== targetYear) return
+      // MFA counts ONLY fresh business (Installment #1 / initial payment once per policy);
+      // renewal installments (#2, #3, ...) earn commission only, never MFA credit.
+      const freshPay = completedPays.find(
+        (pay) => Math.max(1, Number(pay.installmentNumber || pay.installment_number || 1)) === 1
+      )
+      if (!freshPay) return
 
-        const businessAmount = round2(getPolicyMfaBusinessAmount(p, pay))
-        if (businessAmount <= 0) return
+      const bizDate = parseMonthYear(freshPay.paidDate || freshPay.paid_date || p.startDate || p.start_date || p.createdAt || p.created_at)
+      if (!bizDate || bizDate.month !== targetMonth || bizDate.year !== targetYear) return
 
-        const installmentNumber = Math.max(1, Number(pay.installmentNumber || pay.installment_number || 1))
-        const mfaCredit = round2((businessAmount * mfaPercentage) / 100)
-        const paymentId = pay.id || null
+      const businessAmount = round2(getPolicyMfaBusinessAmount(p, freshPay))
+      if (businessAmount <= 0) return
 
-        contribs.push({
-          id: paymentId || `${p.id}::inst-${installmentNumber}`,
-          policyId: p.id,
-          paymentId,
-          installmentNumber,
-          policyNumber,
-          policyCreatedAt: policyCreatedAt || bizDate.dateStr,
-          agentId,
-          customerId: p.customerId || p.customer_id || null,
-          customerName: p.customerName || p.customers?.name || '—',
-          planCode,
-          planType,
-          durationYears,
-          businessDate: bizDate.dateStr,
-          month: targetMonth,
-          year: targetYear,
-          businessAmount,
-          mfaPercentage,
-          mfaCredit,
-        })
+      const installmentNumber = 1
+      const mfaCredit = round2((businessAmount * mfaPercentage) / 100)
+      const paymentId = freshPay.id || null
+
+      contribs.push({
+        id: paymentId || `${p.id}::inst-${installmentNumber}`,
+        policyId: p.id,
+        paymentId,
+        installmentNumber,
+        policyNumber,
+        policyCreatedAt: policyCreatedAt || bizDate.dateStr,
+        agentId,
+        customerId: p.customerId || p.customer_id || null,
+        customerName: p.customerName || p.customers?.name || '—',
+        planCode,
+        planType,
+        durationYears,
+        businessDate: bizDate.dateStr,
+        month: targetMonth,
+        year: targetYear,
+        businessAmount,
+        mfaPercentage,
+        mfaCredit,
       })
       return
     }
