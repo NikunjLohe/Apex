@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { handleCreateMemberRequest } from '../../supabase/functions/_shared/createMemberHandler.js'
 import { handleUpdateMemberEmailRequest } from '../../supabase/functions/_shared/updateMemberEmailHandler.js'
-import { createIdempotencyStore, sanitizeErrorMessage } from '../../supabase/functions/_shared/security.js'
+import { createIdempotencyStore, resolveEdgeRuntimeKey, sanitizeErrorMessage } from '../../supabase/functions/_shared/security.js'
 
 const IDS = {
   superAdmin: '11111111-1111-4111-8111-111111111111',
@@ -738,11 +738,18 @@ test('Frontend source contains ZERO adminSupabase or service-role key references
   assert.match(adminSrc, /functions\.invoke\(\s*['"]create-member['"]|invokePrivilegedFunction\(\s*['"]create-member['"]/)
   assert.match(adminSrc, /functions\.invoke\(\s*['"]update-member-email['"]|invokePrivilegedFunction\(\s*['"]update-member-email['"]/)
 
-  // Edge Function entrypoints read key ONLY from Deno.env.get and have zero hardcoded JWTs
+  // Browser Supabase client uses modern sb_publishable_ key with zero legacy eyJ JWTs or secret keys
+  const clientSrc = fs.readFileSync(new URL('../../src/lib/supabase/client.js', import.meta.url), 'utf8')
+  assert.match(clientSrc, /sb_publishable_[A-Za-z0-9_-]+/)
+  assert.doesNotMatch(clientSrc, /eyJhbGciOi|sb_secret_|adminSupabase|service_role/i)
+
+  // Edge Function entrypoints resolve modern SUPABASE_SECRET_KEYS & SUPABASE_PUBLISHABLE_KEYS with zero hardcoded secrets
   for (const fnName of ['create-member', 'update-member-email']) {
     const fnSrc = fs.readFileSync(new URL(`../../supabase/functions/${fnName}/index.ts`, import.meta.url), 'utf8')
-    assert.match(fnSrc, /Deno\.env\.get\(['"]SUPABASE_SERVICE_ROLE_KEY['"]\)/)
-    assert.doesNotMatch(fnSrc, /eyJhbGciOi/)
+    assert.match(fnSrc, /Deno\.env\.get\(['"]SUPABASE_SECRET_KEYS['"]\)/)
+    assert.match(fnSrc, /Deno\.env\.get\(['"]SUPABASE_PUBLISHABLE_KEYS['"]\)/)
+    assert.match(fnSrc, /resolveEdgeRuntimeKey\(/)
+    assert.doesNotMatch(fnSrc, /eyJhbGciOi|sb_secret_[A-Za-z0-9]{8,}/i)
   }
 
   // Edge Function member creation delegates strictly to DB JJ allocator, never counters
@@ -1064,7 +1071,7 @@ test('S2: update-member-email never exposes internal table, column, constraint, 
   assert.equal(authBody.code, 'AUTH_UPDATE_FAILED')
   assert.doesNotMatch(JSON.stringify(authBody), leakPattern)
 
-  // 4. Direct sanitizeErrorMessage guard verification
+  // 4. Direct sanitizeErrorMessage guard verification (including sb_secret_ redaction)
   assert.equal(
     sanitizeErrorMessage('relation "public.profiles" violates foreign key constraint "profiles_branch_fk"', 'Safe fallback'),
     'Safe fallback'
@@ -1072,5 +1079,38 @@ test('S2: update-member-email never exposes internal table, column, constraint, 
   assert.equal(
     sanitizeErrorMessage('leaked eyJhbGciOiJIUzI1NiJ9.payload.sig token', 'Safe fallback'),
     'Safe fallback'
+  )
+  assert.equal(
+    sanitizeErrorMessage('leaked sb_secret_abc123XYZ_test key in SUPABASE_SECRET_KEYS', 'Safe fallback'),
+    'Safe fallback'
+  )
+})
+
+test('Modern key resolver parses SUPABASE_PUBLISHABLE_KEYS & SUPABASE_SECRET_KEYS JSON maps with safe legacy fallback', () => {
+  assert.equal(
+    resolveEdgeRuntimeKey(JSON.stringify({ default: 'sb_secret_prod_123', backup: 'sb_secret_bak_456' }), {
+      prefix: 'sb_secret_',
+      fallbackEnv: 'legacy-sr',
+    }),
+    'sb_secret_prod_123'
+  )
+  assert.equal(
+    resolveEdgeRuntimeKey(JSON.stringify({ custom: 'sb_publishable_custom_789' }), {
+      prefix: 'sb_publishable_',
+      fallbackEnv: 'legacy-anon',
+    }),
+    'sb_publishable_custom_789'
+  )
+  assert.equal(
+    resolveEdgeRuntimeKey('sb_secret_direct_001', { prefix: 'sb_secret_', fallbackEnv: 'legacy-sr' }),
+    'sb_secret_direct_001'
+  )
+  assert.equal(
+    resolveEdgeRuntimeKey('not-valid-json', { prefix: 'sb_secret_', fallbackEnv: 'legacy-sr' }),
+    'legacy-sr'
+  )
+  assert.equal(
+    resolveEdgeRuntimeKey(undefined, { prefix: 'sb_secret_', fallbackEnv: '' }),
+    null
   )
 })

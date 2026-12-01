@@ -1,9 +1,9 @@
 // ============================================================================
-// APEX Supabase Client Module (Browser — Public Anon Key Only)
+// APEX Supabase Client Module (Browser — Modern Publishable Key Only)
 // ----------------------------------------------------------------------------
-// Uses ONLY the public ANON/publishable key. Privileged operations (such as
-// member provisioning and email updates) run exclusively inside authenticated
-// server-side Supabase Edge Functions with server-managed credentials.
+// Uses ONLY the public Supabase publishable key (`sb_publishable_...`).
+// Privileged operations (member provisioning and email updates) run exclusively
+// inside authenticated server-side Supabase Edge Functions.
 // ============================================================================
 
 import { createClient } from '@supabase/supabase-js'
@@ -14,16 +14,18 @@ const supabaseUrl = (
   'https://qiqjclgmetycxfjeozvm.supabase.co'
 ).replace(/\/rest\/v1\/?$/, '')
 
-const supabaseAnonKey =
+const supabasePublishableKey =
+  import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY ||
   import.meta.env?.VITE_SUPABASE_ANON_KEY ||
+  import.meta.env?.SUPABASE_PUBLISHABLE_KEY ||
   import.meta.env?.SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFpcWpjbGdtZXR5Y3hmamVvenZtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk5ODk2MzQsImV4cCI6MjEwNTU2NTYzNH0.oXF7QxSeMp_UInYXNGEnYykLe4esb3RjC6dFBvQZuVk'
+  'sb_publishable_Y0QbOUzpJ3_ynG9mDCfn0Q_YuaMPEh2'
 
-if (!supabaseAnonKey) {
-  console.warn('[Supabase Client] Missing Supabase Public ANON Key in environment.')
+if (!supabasePublishableKey) {
+  console.warn('[Supabase Client] Missing Supabase Publishable Key in environment.')
 }
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+export const supabase = createClient(supabaseUrl, supabasePublishableKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: true,

@@ -78,16 +78,54 @@ export function isValidAgentCode(value) {
 }
 
 const DB_LEAK_REGEX =
-  /(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|service_role|SUPABASE_SERVICE_ROLE_KEY|violates\s+(?:unique|foreign\s+key|not-null|check)\s+constraint|duplicate\s+key\s+value|relation\s+"[^"]+"|column\s+"[^"]+"|constraint\s+"[^"]+"|schema\s+"[^"]+"|trigger\s+"[^"]+"|function\s+public\.|public\.[a-z_][a-z0-9_]*|pg_[a-z0-9_]+|PGRST\d+|SQLSTATE|syntax\s+error\s+at\s+or\s+near|null\s+value\s+in\s+column|invalid\s+input\s+syntax|permission\s+denied\s+for)/i
+  /(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|sb_secret_[A-Za-z0-9_-]+|service_role|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_SECRET_KEYS|violates\s+(?:unique|foreign\s+key|not-null|check)\s+constraint|duplicate\s+key\s+value|relation\s+"[^"]+"|column\s+"[^"]+"|constraint\s+"[^"]+"|schema\s+"[^"]+"|trigger\s+"[^"]+"|function\s+public\.|public\.[a-z_][a-z0-9_]*|pg_[a-z0-9_]+|PGRST\d+|SQLSTATE|syntax\s+error\s+at\s+or\s+near|null\s+value\s+in\s+column|invalid\s+input\s+syntax|permission\s+denied\s+for)/i
 
 export function sanitizeErrorMessage(err, fallback = 'An unexpected server error occurred.') {
   const raw = typeof err === 'string' ? err : err?.message
   if (!raw || typeof raw !== 'string') return fallback
-  // Never reflect JWTs, bearer headers, service-role markers, or PostgreSQL schema/constraint internals
+  // Never reflect JWTs, bearer headers, secret/service-role markers, or PostgreSQL schema/constraint internals
   if (DB_LEAK_REGEX.test(raw)) {
     return fallback
   }
   return raw
+}
+
+/**
+ * Resolve a modern Supabase Edge Function API key from platform-injected JSON
+ * maps (`SUPABASE_PUBLISHABLE_KEYS` / `SUPABASE_SECRET_KEYS`, e.g.
+ * `{"default":"sb_secret_..."}`) with safe fallback to legacy flat env vars
+ * during zero-downtime migration overlap.
+ */
+export function resolveEdgeRuntimeKey(keysEnvRaw, { keyName = 'default', prefix = '', fallbackEnv = '' } = {}) {
+  const matchesPrefix = (val) =>
+    typeof val === 'string' && val.trim().length > 0 && (!prefix || val.trim().startsWith(prefix))
+
+  if (typeof keysEnvRaw === 'string' && keysEnvRaw.trim().length > 0) {
+    const trimmed = keysEnvRaw.trim()
+    if (matchesPrefix(trimmed) && !trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      return trimmed
+    }
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (matchesPrefix(parsed[keyName])) {
+          return parsed[keyName].trim()
+        }
+        const firstValid = Object.values(parsed).find((v) => matchesPrefix(v))
+        if (firstValid) return firstValid.trim()
+      } else if (Array.isArray(parsed)) {
+        const firstValid = parsed.find((v) => matchesPrefix(v))
+        if (firstValid) return firstValid.trim()
+      }
+    } catch {
+      // Malformed JSON falls through safely to fallbackEnv
+    }
+  }
+
+  if (typeof fallbackEnv === 'string' && fallbackEnv.trim().length > 0) {
+    return fallbackEnv.trim()
+  }
+  return null
 }
 
 /**

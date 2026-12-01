@@ -2,11 +2,12 @@
 // Supabase Edge Function: create-member
 // ----------------------------------------------------------------------------
 // Secure server-side member provisioning endpoint.
-// Uses SUPABASE_SERVICE_ROLE_KEY exclusively inside the Edge Function runtime.
+// Resolves modern server-side `SUPABASE_SECRET_KEYS` / `SUPABASE_PUBLISHABLE_KEYS`
+// (with transition fallback to legacy env vars) exclusively inside the Edge runtime.
 // ============================================================================
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import { buildCorsHeaders, jsonResponse } from '../_shared/security.js'
+import { buildCorsHeaders, jsonResponse, resolveEdgeRuntimeKey } from '../_shared/security.js'
 import { handleCreateMemberRequest } from '../_shared/createMemberHandler.js'
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -18,10 +19,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL')
-  const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY')
-  const supabaseServiceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  const supabasePublishableKey = resolveEdgeRuntimeKey(Deno.env.get('SUPABASE_PUBLISHABLE_KEYS'), {
+    prefix: 'sb_publishable_',
+    fallbackEnv: Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+  })
+  const supabaseSecretKey = resolveEdgeRuntimeKey(Deno.env.get('SUPABASE_SECRET_KEYS'), {
+    prefix: 'sb_secret_',
+    fallbackEnv: Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
+  })
 
-  if (!supabaseUrl || !supabaseAnonKey || !supabaseServiceRoleKey) {
+  if (!supabaseUrl || !supabasePublishableKey || !supabaseSecretKey) {
     return jsonResponse(
       { error: 'Server authentication service is not properly configured.', code: 'SERVER_CONFIG_ERROR' },
       500,
@@ -36,8 +43,8 @@ Deno.serve(async (req: Request): Promise<Response> => {
     },
   }
 
-  const authClient = createClient(supabaseUrl, supabaseAnonKey, clientOptions)
-  const serviceClient = createClient(supabaseUrl, supabaseServiceRoleKey, clientOptions)
+  const authClient = createClient(supabaseUrl, supabasePublishableKey, clientOptions)
+  const serviceClient = createClient(supabaseUrl, supabaseSecretKey, clientOptions)
 
   return handleCreateMemberRequest(req, {
     authClient,
