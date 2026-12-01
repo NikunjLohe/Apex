@@ -5,7 +5,8 @@ import {
   policiesAPI,
   profilesAPI,
   masterDataAPI,
-  commissionsAPI
+  commissionsAPI,
+  auditAPI
 } from '../../lib/supabase'
 import { fmtDate, formatINR } from '../../utils/format'
 import StatusBadge from '../../components/ui/StatusBadge'
@@ -247,7 +248,19 @@ export default function PolicyDetail() {
         planUpdate.agent_id = newAgentDoc.id
       }
 
-      // Update policy in Supabase
+      // Guard View As Agent read-only mode
+      try {
+        const imp = JSON.parse(sessionStorage.getItem('apex_impersonation') || '{}')
+        if (imp?.active || imp?.is_read_only) {
+          toast.error('READ-ONLY: Policy modifications are disabled in View As Agent mode.', { id: loader })
+          setSaving(false)
+          return
+        }
+      } catch {
+        // Ignore sessionStorage unavailability
+      }
+
+      // Update policy in Supabase (authorized by Admin-only `policies` UPDATE RLS policy)
       const { error: updErr } = await supabase
         .from('policies')
         .update(planUpdate)
@@ -255,34 +268,36 @@ export default function PolicyDetail() {
 
       if (updErr) throw updErr
 
-      // 3. Update unpaid linked commission ledger entries to keep records consistent
-      if (newPolNum !== p.policyNumber || newPlanCode !== p.planCode) {
-        await supabase
-          .from('commission_ledger')
-          .update({
-            plan_code: newPlanCode
-          })
-          .eq('policy_id', p.id)
-          .eq('status', 'allocated')
-          .catch(() => { })
-      }
-
-      // 4. Record Audit Log
-      await supabase
-        .from('audit_logs')
-        .insert({
-          type: 'Policy Correction',
-          user_id: user?.id || null,
-          details: {
-            policyId: p.id,
-            oldPolicyNumber: p.policyNumber,
-            newPolicyNumber: newPolNum,
-            reason: reason.trim(),
-            changes: diffs,
-            adminName: profile?.name || user?.email || 'Admin'
-          }
-        })
-        .catch(auditErr => console.warn('[PolicyDetail] Audit log notice:', auditErr))
+      // Record Audit Log using canonical `public.audit_logs` columns (no direct commission_ledger writes)
+      await auditAPI.logAuditEvent({
+        type: 'POLICY_CORRECTION',
+        action: 'UPDATE_POLICY',
+        performedBy: user?.id || null,
+        performedByEmail: user?.email || profile?.email || null,
+        targetUid: newAgentDoc?.id || p.agentId || null,
+        targetAgentCode: newAgentCode || agent?.sponsorCode || null,
+        targetAgentName: newAgentDoc?.name || agent?.name || null,
+        oldValues: {
+          policyId: p.id,
+          policyNumber: p.policyNumber,
+          planCode: p.planCode,
+          monthlyAmount: p.monthlyAmount,
+          fdAmount: p.fdAmount,
+          startDate: p.startDate,
+          agentId: p.agentId,
+        },
+        newValues: {
+          policyId: p.id,
+          policyNumber: newPolNum,
+          planCode: newPlanCode,
+          monthlyAmount: newMonthly,
+          fdAmount: newTotal,
+          startDate: newStartDate || p.startDate,
+          agentId: newAgentDoc ? newAgentDoc.id : p.agentId,
+        },
+        reason: reason.trim(),
+        success: true,
+      })
 
       // Refresh local state
       setP(prev => ({
@@ -1238,7 +1253,7 @@ export default function PolicyDetail() {
                 type="text"
                 disabled={hasPaidCommission}
                 className="field font-mono uppercase disabled:opacity-50 disabled:cursor-not-allowed"
-                placeholder="e.g. KB000011"
+                placeholder="e.g. JJ00001 or KB00001"
                 value={editForm.agentCode}
                 onChange={e => setEditForm({ ...editForm, agentCode: e.target.value })}
               />

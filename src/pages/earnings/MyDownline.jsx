@@ -115,15 +115,20 @@ export default function MyDownline() {
     setLoading(true)
     Promise.all([
       profilesAPI.listProfiles().catch(() => []),
+      profilesAPI.getDownline(uid).catch(() => []),
       policiesAPI.listPolicies().catch(() => []),
       customersAPI.listCustomers().catch(() => []),
       paymentsAPI.listPayments().catch(() => []),
       commissionsAPI.listCommissions().catch(() => []),
       masterDataAPI.listBranches().catch(() => []),
       masterDataAPI.getPromotionRules().catch(() => null),
-    ]).then(([profs, pols, custs, pays, comms, brs, promoRes]) => {
+    ]).then(([profs, downlineProfs, pols, custs, pays, comms, brs, promoRes]) => {
       if (!mounted) return
-      setAllProfiles(profs || [])
+      const mergedProfilesMap = new Map()
+      ;[...(profs || []), ...(downlineProfs || [])].forEach((p) => {
+        if (p?.id) mergedProfilesMap.set(p.id, p)
+      })
+      setAllProfiles(Array.from(mergedProfilesMap.values()))
       setAllPolicies(pols || [])
       setAllCustomers(custs || [])
       setAllPayments(pays || [])

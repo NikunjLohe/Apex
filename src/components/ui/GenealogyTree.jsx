@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { profilesAPI } from '../../lib/supabase'
+import { profilesAPI, businessAPI } from '../../lib/supabase'
 import { formatINR } from '../../utils/format'
 import RankBadge from './RankBadge'
 import StatusBadge from './StatusBadge'
@@ -7,24 +7,71 @@ import EmptyState from './EmptyState'
 import { ISearch, IChevronDown, IChevron } from './icons'
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Supabase DAL helpers
+// Supabase DAL helpers (Pure-RLS safe: uses hierarchy-scoped RPC index first,
+// falling back to profilesAPI for Admin views when needed)
 // ─────────────────────────────────────────────────────────────────────────────
 
+function buildHierarchyIndex(teamAgents = []) {
+  const byId = new Map()
+  const childrenByParent = new Map()
+
+  ;(teamAgents || []).forEach((a) => {
+    const id = a.agentId || a.id
+    if (!id) return
+    const normalized = {
+      id,
+      uid: id,
+      name: a.name || '—',
+      sponsorCode: a.sponsorCode || a.sponsor_code || null,
+      sponsorId: a.sponsorId ?? a.sponsor_id ?? null,
+      referredBy: a.sponsorId ?? a.sponsor_id ?? null,
+      rank: Number(a.rank || 1),
+      status: a.status || 'active',
+      depth: Number(a.depth || 0),
+    }
+    byId.set(id, normalized)
+  })
+
+  byId.forEach((node) => {
+    const parentId = node.sponsorId
+    if (!parentId || !byId.has(parentId)) return
+    if (!childrenByParent.has(parentId)) {
+      childrenByParent.set(parentId, [])
+    }
+    childrenByParent.get(parentId).push(node)
+  })
+
+  childrenByParent.forEach((list) => {
+    list.sort((a, b) => (b.rank || 0) - (a.rank || 0) || String(a.name || '').localeCompare(String(b.name || '')))
+  })
+
+  return { byId, childrenByParent }
+}
+
 /** Fetch a single user profile */
-async function fetchUser(uid) {
+async function fetchUser(uid, hierarchyIndex = null) {
+  if (hierarchyIndex?.byId?.has(uid)) {
+    return hierarchyIndex.byId.get(uid)
+  }
   return profilesAPI.getProfile(uid)
 }
 
 /** Fetch direct children of a given parent uid */
-async function fetchChildren(parentUid) {
+async function fetchChildren(parentUid, hierarchyIndex = null) {
+  if (hierarchyIndex?.byId?.size > 0 && hierarchyIndex.byId.has(parentUid)) {
+    return hierarchyIndex.childrenByParent.get(parentUid) || []
+  }
   return profilesAPI.listProfiles({ sponsorId: parentUid })
 }
 
-/** Search users by name fragment or sponsorCode */
-async function searchUsers(term) {
-  const all = await profilesAPI.listProfiles()
+/** Search users by name fragment or sponsorCode within authorized hierarchy */
+async function searchUsers(term, hierarchyIndex = null) {
   const q = term.toLowerCase()
-  return (all || [])
+  const sourceList = hierarchyIndex?.byId?.size > 0
+    ? Array.from(hierarchyIndex.byId.values())
+    : (await profilesAPI.listProfiles()) || []
+
+  return sourceList
     .filter(u => u.name?.toLowerCase().includes(q) || u.sponsorCode?.toLowerCase().includes(q))
     .slice(0, 10)
 }
@@ -45,6 +92,7 @@ export default function GenealogyTree({ rootId = null, onSelectAgent = null }) {
 
   // ── Root ID in tree ──
   const [treeRootId, setTreeRootId] = useState(null)
+  const hierarchyIndexRef = useRef(null)
 
   // ── Search ──
   const [searchQuery, setSearchQuery] = useState('')
@@ -72,20 +120,33 @@ export default function GenealogyTree({ rootId = null, onSelectAgent = null }) {
     })
   }, [])
 
-  // ── Initialize root node ──
+  // ── Initialize root node & scoped hierarchy index (pure-RLS safe) ──
   useEffect(() => {
     if (!rootId) return
+    let cancelled = false
     setTreeRootId(rootId)
     setNodeCache({})
     setExpandedNodes(new Set())
+    hierarchyIndexRef.current = null
 
     ;(async () => {
-      const rootNode = await fetchUser(rootId)
-      if (!rootNode) return
+      // Load hierarchy-scoped team tree from SECURITY DEFINER RPC so non-admin
+      // agents can expand & search their full authorized downline under strict RLS.
+      const teamRes = await businessAPI
+        .getTeamBusinessBreakdown({ rootAgentId: rootId })
+        .catch(() => null)
+      if (cancelled) return
+
+      const hIndex = teamRes?.agents?.length ? buildHierarchyIndex(teamRes.agents) : null
+      hierarchyIndexRef.current = hIndex
+
+      const rootNode = await fetchUser(rootId, hIndex)
+      if (cancelled || !rootNode) return
       setNodeCache({ [rootId]: { ...rootNode, childrenLoaded: false } })
 
-      // Pre-load the immediate children count so we know if there's a toggle
-      const children = await fetchChildren(rootId)
+      // Pre-load immediate children count so we know if there's a toggle
+      const children = await fetchChildren(rootId, hIndex)
+      if (cancelled) return
       setNodeCache(prev => ({
         ...prev,
         [rootId]: {
@@ -99,6 +160,7 @@ export default function GenealogyTree({ rootId = null, onSelectAgent = null }) {
 
       // Auto-fit: centre the tree in the canvas after a short paint delay
       setTimeout(() => {
+        if (cancelled) return
         const canvas = containerRef.current
         const content = canvasRef.current
         if (!canvas || !content) return
@@ -112,6 +174,8 @@ export default function GenealogyTree({ rootId = null, onSelectAgent = null }) {
         setPan({ x: (cw - tw * centeredZoom) / 2, y: 20 })
       }, 120)
     })()
+
+    return () => { cancelled = true }
   }, [rootId, mergeNodes])
 
   // ── Expand a node: load its children on demand ──
@@ -132,10 +196,10 @@ export default function GenealogyTree({ rootId = null, onSelectAgent = null }) {
       return
     }
 
-    // Fetch children from Supabase DAL
+    // Fetch children from scoped hierarchy index (or Supabase DAL fallback)
     setLoadingNodes(prev => new Set([...prev, nodeId]))
     try {
-      const children = await fetchChildren(nodeId)
+      const children = await fetchChildren(nodeId, hierarchyIndexRef.current)
       setNodeCache(prev => ({
         ...prev,
         [nodeId]: {
@@ -166,7 +230,7 @@ export default function GenealogyTree({ rootId = null, onSelectAgent = null }) {
     setSearching(true)
     searchDebounce.current = setTimeout(async () => {
       try {
-        const results = await searchUsers(term)
+        const results = await searchUsers(term, hierarchyIndexRef.current)
         setSearchResults(results)
         setSearchOpen(results.length > 0)
       } catch (err) {
@@ -185,15 +249,20 @@ export default function GenealogyTree({ rootId = null, onSelectAgent = null }) {
     setSearchOpen(false)
     setSearchResults([])
 
+    const hIndex = hierarchyIndexRef.current
+
     // Build ancestor chain: walk sponsorId up to the tree root
     const chain = [targetNode]
     let current = targetNode
+    const visited = new Set([targetNode.id])
 
     while ((current.sponsorId || current.referredBy) && (current.sponsorId || current.referredBy) !== treeRootId) {
       const parentId = current.sponsorId || current.referredBy
+      if (visited.has(parentId)) break
+      visited.add(parentId)
       let parent = nodeCache[parentId]
       if (!parent) {
-        parent = await fetchUser(parentId)
+        parent = await fetchUser(parentId, hIndex)
         if (!parent) break
       }
       chain.unshift(parent)
@@ -211,7 +280,7 @@ export default function GenealogyTree({ rootId = null, onSelectAgent = null }) {
 
       // Load children if not already cached, ensuring this link exists
       if (!newCache[n.id].childrenLoaded) {
-        const children = await fetchChildren(n.id)
+        const children = await fetchChildren(n.id, hIndex)
         newCache[n.id] = {
           ...newCache[n.id],
           childrenLoaded: true,

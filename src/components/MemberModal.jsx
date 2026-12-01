@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from 'react'
+import { useMemo, useRef, useState, useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import toast from 'react-hot-toast'
@@ -9,15 +9,29 @@ import { useCollection, fetchCollection, useDoc } from '../hooks/useFirestore'
 import { memberSchema } from '../lib/schemas'
 import { createMember, updateMember } from '../lib/admin'
 import { useRanks } from '../contexts/RanksContext'
-import { fmtDate, formatINR, formatCompactINR } from '../utils/format'
+import { fmtDate, formatINR } from '../utils/format'
 import RankBadge from './ui/RankBadge'
 import StatusBadge from './ui/StatusBadge'
 import ConfirmDialog from './ui/ConfirmDialog'
 import { SkeletonTable, SkeletonStats } from './ui/LoadingSkeleton'
 import { IClose, ICash, ITrophy, IShield } from './ui/icons'
 import { computeEarnings } from '../lib/earnings'
+import { cmdAPI } from '../lib/supabase'
+import {
+  getCurrentIstFinancialYear,
+  getFinancialYearBounds,
+  isClosedCmdFinancialYear,
+  isFutureCmdFinancialYear,
+} from '../lib/cmd'
 
-export default function MemberModal({ modal, branches, members, settings, onClose }) {
+const CMD_STATUS_META = {
+  achieved: { label: 'Achieved', cls: 'bg-ok/15 text-ok border-ok/30' },
+  in_progress: { label: 'In Progress', cls: 'bg-gold-1/15 text-gold-1 border-gold-1/30' },
+  not_achieved: { label: 'Not Achieved', cls: 'bg-red-500/10 text-red-400 border-red-500/30' },
+  not_applicable: { label: 'Not Applicable', cls: 'bg-navy-2 text-ink-2 border-navy-4' },
+}
+
+export default function MemberModal({ modal, branches, members, settings, fyStartYear, onClose }) {
   const { profile } = useAuth()
   const isSuperAdmin = profile?.isSuperAdmin === true
 
@@ -26,6 +40,7 @@ export default function MemberModal({ modal, branches, members, settings, onClos
   const isEdit = modal.mode === 'edit'
   const m = modal.member
   const [saving, setSaving] = useState(false)
+  const submitLockRef = useRef(false)
   const [activeTab, setActiveTab] = useState('performance') // 'performance' | 'profile' | 'edit'
   const [createdAgent, setCreatedAgent] = useState(null)
 
@@ -34,6 +49,32 @@ export default function MemberModal({ modal, branches, members, settings, onClos
   const [ownPayments, setOwnPayments] = useState([])
   const [downlinePlans, setDownlinePlans] = useState([])
   const [statsLoading, setStatsLoading] = useState(true)
+
+  // Authoritative Annual CMD Awards preview state (Indian Financial Year ledger)
+  const istFy = useMemo(() => getCurrentIstFinancialYear(), [])
+  const [selectedCmdFy, setSelectedCmdFy] = useState(() => Number(fyStartYear) || istFy.fyStartYear)
+  const [cmdData, setCmdData] = useState(null)
+  const [cmdLoading, setCmdLoading] = useState(false)
+  const [cmdError, setCmdError] = useState(null)
+  const [cmdRetryTick, setCmdRetryTick] = useState(0)
+
+  const cmdAgentProfile = useMemo(() => {
+    if (!m?.id) return null
+    return {
+      id: m.id,
+      name: m.name,
+      sponsorCode: m.sponsorCode,
+      rank: m.rank,
+      status: m.status,
+      role: m.role,
+      isAdmin: m.isAdmin,
+      isSuperAdmin: m.isSuperAdmin,
+    }
+  }, [m?.id, m?.name, m?.sponsorCode, m?.rank, m?.status, m?.role, m?.isAdmin, m?.isSuperAdmin])
+
+  useEffect(() => {
+    setSelectedCmdFy(Number(fyStartYear) || istFy.fyStartYear)
+  }, [m?.id, fyStartYear, istFy.fyStartYear])
 
   const initialSponsorCode = useMemo(() => {
     if (isEdit) {
@@ -107,6 +148,58 @@ export default function MemberModal({ modal, branches, members, settings, onClos
     return () => { cancelled = true }
   }, [isEdit, m?.id])
 
+  // Fetch authoritative Annual CMD Awards ledger data for selected/current FY (read-only, no sync writes)
+  useEffect(() => {
+    if (!isEdit || !cmdAgentProfile?.id) {
+      setCmdData(null)
+      setCmdError(null)
+      setCmdLoading(false)
+      return
+    }
+    let cancelled = false
+    setCmdLoading(true)
+    setCmdError(null)
+
+    cmdAPI
+      .getAgentCmdDashboardData({
+        agentProfile: cmdAgentProfile,
+        fyStartYear: selectedCmdFy,
+        autoSync: false,
+      })
+      .then((res) => {
+        if (!cancelled) setCmdData(res || null)
+      })
+      .catch((err) => {
+        console.error('[MemberModal] CMD ledger load error:', err)
+        if (!cancelled) {
+          setCmdData(null)
+          setCmdError(err?.message || 'Could not load CMD Annual Awards data.')
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCmdLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [isEdit, cmdAgentProfile, selectedCmdFy, cmdRetryTick])
+
+  const cmdFyBounds = useMemo(() => getFinancialYearBounds(selectedCmdFy), [selectedCmdFy])
+  const cmdFyOptions = useMemo(() => {
+    const set = new Set([istFy.fyStartYear - 1, istFy.fyStartYear, istFy.fyStartYear + 1, selectedCmdFy])
+    ;(cmdData?.history || []).forEach((h) => {
+      if (h?.fyStartYear) set.add(Number(h.fyStartYear))
+    })
+    return Array.from(set).sort((a, b) => b - a)
+  }, [cmdData?.history, istFy.fyStartYear, selectedCmdFy])
+  const cmdRecord = cmdData?.currentRecord || null
+  const cmdIsClosed = isClosedCmdFinancialYear(selectedCmdFy)
+  const cmdIsFuture = isFutureCmdFinancialYear(selectedCmdFy)
+  const cmdIsLocked = Boolean(cmdData?.periodLocked || cmdRecord?.isLocked || cmdIsClosed)
+  const cmdStatusMeta = CMD_STATUS_META[cmdRecord?.status] || CMD_STATUS_META.in_progress
+  const cmdProgressPct = Math.max(0, Math.min(100, Number(cmdRecord?.achievementPct || 0)))
+
   const model = useMemo(() => {
     if (!isEdit || statsLoading) return null
     return computeEarnings({
@@ -172,8 +265,10 @@ export default function MemberModal({ modal, branches, members, settings, onClos
   }
 
   const submit = async (form) => {
-    if (saving) return
+    if (saving || submitLockRef.current) return
+    submitLockRef.current = true
     setSaving(true)
+    let createdSuccessfully = false
     try {
       // Enforce PAN uppercase
       if (form.panNumber) form.panNumber = form.panNumber.toUpperCase()
@@ -277,6 +372,7 @@ export default function MemberModal({ modal, branches, members, settings, onClos
 
         const generatedEmail = createdEmail || (cleanForm.email ? cleanForm.email.trim().toLowerCase() : `${newSponsorCode.toLowerCase()}@apex.local`)
 
+        createdSuccessfully = true
         setCreatedAgent({
           id: newUid,
           name: form.name,
@@ -289,7 +385,8 @@ export default function MemberModal({ modal, branches, members, settings, onClos
     } catch (e) {
       toast.error(e.message || 'Could not save member')
     } finally {
-      if (!createdAgent) {
+      if (!createdSuccessfully) {
+        submitLockRef.current = false
         setSaving(false)
       }
     }
@@ -485,18 +582,18 @@ _Welcome to the Apex Family!_`
               <label className="label">Agent ID</label>
               <input 
                 className="field font-mono uppercase" 
-                placeholder="e.g. KB00123 (or leave blank to auto-generate)" 
+                placeholder="e.g. JJ00001 (or leave blank to auto-generate)" 
                 autoComplete="off" 
                 {...register('sponsorCode')} 
               />
-              <p className="text-[10px] text-ink-2 mt-1">Leave blank to auto-generate sequential Agent ID</p>
+              <p className="text-[10px] text-ink-2 mt-1">Leave blank to auto-generate sequential JJ Agent ID</p>
             </div>
 
             <div>
               <label className="label">Sponsor ID</label>
               <input
                 className="field font-mono uppercase"
-                placeholder={`e.g. ${settings?.agentPrefix || 'KB'}000001`}
+                placeholder={`e.g. ${settings?.agentPrefix || 'JJ'}00001 or SM00006`}
                 autoComplete="off"
                 readOnly
                 onFocus={(e) => e.target.removeAttribute('readOnly')}
@@ -667,23 +764,119 @@ _Welcome to the Apex Family!_`
                     )}
                   </div>
 
-                  <div className="border border-navy-4 p-4 rounded-card bg-navy-3">
-                    <div className="flex justify-between items-center mb-2">
+                  <div
+                    className="border border-navy-4 p-4 rounded-card bg-navy-3 space-y-2.5"
+                    data-testid="member-modal-cmd-card"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 text-xs font-bold text-ink-1">
-                        <IShield size={16} className="text-[#8D7952]" /> CMD Award Progress
+                        <IShield size={16} className="text-[#8D7952] shrink-0" />
+                        <span>CMD Annual Award</span>
                       </div>
-                      <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase ${model.cmd.qualified ? 'bg-ok/10 text-ok' : 'bg-gold-1/10 text-gold-1'}`}>
-                        {model.cmd.qualified ? 'Qualified' : 'Active'}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          aria-label="Member CMD Financial Year"
+                          value={selectedCmdFy}
+                          onChange={(e) => setSelectedCmdFy(Number(e.target.value))}
+                          className="field py-0.5 px-1.5 text-[10px] font-mono font-semibold w-auto"
+                        >
+                          {cmdFyOptions.map((fy) => {
+                            const b = getFinancialYearBounds(fy)
+                            return (
+                              <option key={fy} value={fy}>
+                                {b.fyDisplayLabel}
+                              </option>
+                            )
+                          })}
+                        </select>
+                        {!cmdLoading && !cmdError && cmdRecord && (
+                          <span
+                            data-testid="member-modal-cmd-status"
+                            className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase border ${cmdStatusMeta.cls}`}
+                          >
+                            {cmdStatusMeta.label}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[11px] text-ink-2">
-                        <span>BV: {formatCompactINR(model.cmd.weightedTotal)} / {formatCompactINR(model.cmd.target)}</span>
-                        <span>Reward: {formatINR(model.cmd.amount)}</span>
+
+                    {cmdLoading ? (
+                      <div className="space-y-2 py-1" data-testid="member-modal-cmd-loading">
+                        <div className="h-3 w-3/4 rounded bg-navy-2 animate-pulse" />
+                        <div className="h-2 w-full rounded-full bg-navy-2 animate-pulse" />
+                        <p className="text-[10px] text-ink-2">Loading {cmdFyBounds.fyDisplayLabel} CMD ledger...</p>
                       </div>
-                      <div className="h-2 bg-navy-2 rounded-full overflow-hidden">
-                        <div className="h-full bg-gold-1" style={{ width: `${Math.max(0, Math.min(100, model.cmd.progress))}%` }} />
+                    ) : cmdError ? (
+                      <div
+                        className="rounded border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] text-red-400 flex items-center justify-between gap-2"
+                        data-testid="member-modal-cmd-error"
+                      >
+                        <span className="truncate">{cmdError}</span>
+                        <button
+                          type="button"
+                          onClick={() => setCmdRetryTick((t) => t + 1)}
+                          className="shrink-0 px-2 py-0.5 rounded text-[10px] font-bold uppercase border border-red-400/40 hover:bg-red-500/20"
+                        >
+                          Retry
+                        </button>
                       </div>
+                    ) : !cmdRecord ? (
+                      <p className="text-[11px] text-ink-2 italic py-1" data-testid="member-modal-cmd-empty">
+                        No CMD annual award record found for {cmdFyBounds.fyDisplayLabel}.
+                      </p>
+                    ) : cmdRecord.status === 'not_applicable' || Number(cmdRecord.cmdTarget || 0) <= 0 ? (
+                      <div className="space-y-1 py-0.5" data-testid="member-modal-cmd-na">
+                        <p className="text-[11px] text-ink-2 italic">
+                          No annual CMD target configured for this account in {cmdFyBounds.fyDisplayLabel}.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-1 text-[11px] text-ink-2">
+                          <span data-testid="member-modal-cmd-business">
+                            <strong className="font-mono text-ink-1">{formatINR(cmdRecord.totalCmdBusiness)}</strong>
+                            {' / '}
+                            <span className="font-mono">{formatINR(cmdRecord.cmdTarget)}</span>
+                            <span className="ml-1 font-mono text-gold">
+                              ({Number(cmdRecord.achievementPct || 0).toFixed(1)}%)
+                            </span>
+                          </span>
+                          <span
+                            data-testid="member-modal-cmd-reward"
+                            className={cmdRecord.isQualified ? 'text-ok font-semibold font-mono' : 'font-mono'}
+                          >
+                            {cmdRecord.isQualified
+                              ? `Earned ${formatINR(cmdRecord.rewardEarned)}`
+                              : `Reward ${formatINR(cmdRecord.cmdReward)}`}
+                          </span>
+                        </div>
+                        <div className="h-2 bg-navy-2 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${cmdRecord.isQualified ? 'bg-ok' : 'bg-gold-1'}`}
+                            style={{ width: `${cmdProgressPct}%` }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-ink-2 font-mono">
+                          <span>
+                            RD {formatINR(cmdRecord.rdCmdBusiness)} ({cmdRecord.rdInstallmentsCount || 0}) · FD {formatINR(cmdRecord.fdCmdBusiness)} · PENS {formatINR(cmdRecord.pensionCmdBusiness)}
+                          </span>
+                          <span>Rem: {formatINR(cmdRecord.remainingAmount)}</span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-1 pt-1 border-t border-navy-4/50 text-[10px] text-ink-2">
+                      <span className="font-mono">
+                        {cmdFyBounds.fyStartDate} – {cmdFyBounds.fyEndDate} IST
+                        {cmdIsLocked ? ' · Read-Only' : cmdIsFuture ? ' · Upcoming' : ''}
+                      </span>
+                      <Link
+                        to={isSuperAdmin || profile?.isAdmin ? '/admin/cmd-awards' : '/cmd-awards'}
+                        onClick={onClose}
+                        className="font-bold text-gold hover:underline"
+                      >
+                        Full CMD Ledger &rarr;
+                      </Link>
                     </div>
                   </div>
                 </div>
@@ -867,7 +1060,7 @@ _Welcome to the Apex Family!_`
                   <label className="label">Sponsor ID (Agent Code)</label>
                   <input
                     className="field font-mono uppercase"
-                    placeholder={`e.g. ${settings?.agentPrefix || 'KB'}000001`}
+                    placeholder={`e.g. ${settings?.agentPrefix || 'JJ'}00001 or SM00006`}
                     disabled={!isSuperAdmin}
                     autoComplete="new-password"
                     {...register('sponsorCodeInput')}

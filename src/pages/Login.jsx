@@ -210,7 +210,7 @@ export default function Login() {
                       type="text"
                       autoComplete="username"
                       className="w-full px-3 py-2.5 text-sm bg-transparent text-gray-900 border-none outline-none focus:ring-0 placeholder-gray-400"
-                      placeholder="KB00001 or agent@apex.com"
+                      placeholder="JJ00001, SM00001, or agent@apex.com"
                       {...register('email', { required: 'Agent Code or Email is required' })}
                     />
                   </div>

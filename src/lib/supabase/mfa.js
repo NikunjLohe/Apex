@@ -9,7 +9,7 @@
 // the target database, gracefully returns `{ backendReady: false }` so UI pages
 // can compute an accurate read-only mirror preview + display migration status.
 // ============================================================================
-import { supabase, adminSupabase } from './client'
+import { supabase } from './client'
 import {
   normalizeMfaRecord,
   normalizeMfaContribution,
@@ -190,7 +190,7 @@ export async function getAgentMfaDashboardData({ agentProfile, month, year, auto
       await syncMonthlyMfaCycle(targetMonth, targetYear)
     }
 
-    const readClient = impersonating ? (adminSupabase || supabase) : supabase
+    const readClient = supabase
 
     const [recordsRes, contribRes, cascadeRes] = await Promise.all([
       readClient

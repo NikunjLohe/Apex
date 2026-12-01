@@ -98,7 +98,7 @@ export default function Settings() {
       headOffice: settingsData?.headOffice || '',
       supportPhone: settingsData?.supportPhone || '',
       receiptFooter: settingsData?.receiptFooter || 'This is a computer-generated receipt · Apex Multisolutions',
-      agentPrefix: settingsData?.agentPrefix || 'KB',
+      agentPrefix: settingsData?.agentPrefix || 'JJ',
       agentEmailDomain: settingsData?.agentEmailDomain || 'apex.local',
       enableAgentAlerts: settingsData?.enableAgentAlerts ?? true,
       enablePayoutAlerts: settingsData?.enablePayoutAlerts ?? true,

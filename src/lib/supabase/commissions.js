@@ -1,10 +1,10 @@
 // ============================================================================
 // APEX Supabase Data Access Layer — Commission Ledger Module
 // ============================================================================
-import { supabase, adminSupabase } from './client'
+import { supabase } from './client'
 import { normalizeCommissionLedger } from './normalize'
 
-const client = adminSupabase || supabase
+const client = supabase
 
 function applyCommissionFilters(query, filters) {
   let q = query

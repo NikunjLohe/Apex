@@ -1,10 +1,10 @@
 // ============================================================================
 // APEX Supabase Data Access Layer — Profiles Module
 // ============================================================================
-import { supabase, adminSupabase } from './client'
+import { supabase } from './client'
 import { normalizeProfile } from './normalize'
 
-const client = adminSupabase || supabase
+const client = supabase
 
 export async function getProfile(id) {
   const { data, error } = await client

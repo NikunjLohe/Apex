@@ -2,8 +2,8 @@
 // APEX Supabase Data Access Layer — Business & Team Breakdown Module
 // ----------------------------------------------------------------------------
 // Always executes via authenticated `supabase` client (anon + user JWT),
-// never `adminSupabase`, so Postgres `auth.uid()` & `get_downline` hierarchy
-// guards enforce strict team/agent isolation on every request.
+// so Postgres `auth.uid()` & `get_downline` hierarchy guards enforce strict
+// team/agent isolation on every request.
 // ============================================================================
 import { supabase } from './client'
 

@@ -1,22 +1,44 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { changeMemberEmail } from '../lib/admin'
 import { IClose, IMail, IShield } from './ui/icons'
 
-export default function ChangeEmailModal({ targetUser, onClose, onSuccess }) {
+export default function ChangeEmailModal({
+  targetUser,
+  agentId,
+  currentEmail: currentEmailProp,
+  agentName,
+  sponsorCode,
+  onClose,
+  onSuccess,
+}) {
   const [newEmail, setNewEmail] = useState('')
   const [confirmEmail, setConfirmEmail] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const submitLockRef = useRef(false)
   const [error, setError] = useState('')
 
-  const currentEmail = (targetUser?.email || '').trim()
+  const resolvedUser = targetUser || {
+    id: agentId,
+    email: currentEmailProp,
+    name: agentName,
+    sponsorCode,
+  }
+  const targetUid = resolvedUser?.id || resolvedUser?.uid
+  const currentEmail = (resolvedUser?.email || '').trim()
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submitting || submitLockRef.current) return
     setError('')
 
     const cleanNewEmail = newEmail.trim().toLowerCase()
     const cleanConfirmEmail = confirmEmail.trim().toLowerCase()
+
+    if (!targetUid) {
+      setError('Target member identifier is missing.')
+      return
+    }
 
     if (!cleanNewEmail) {
       setError('New email address is required.')
@@ -39,11 +61,12 @@ export default function ChangeEmailModal({ targetUser, onClose, onSuccess }) {
       return
     }
 
+    submitLockRef.current = true
     setSubmitting(true)
     const toastId = toast.loading('Updating account email address...')
 
     try {
-      await changeMemberEmail(targetUser.id || targetUser.uid, cleanNewEmail)
+      await changeMemberEmail(targetUid, cleanNewEmail)
       toast.success('Email address updated successfully.', { id: toastId })
       if (onSuccess) onSuccess(cleanNewEmail)
       onClose()
@@ -53,6 +76,7 @@ export default function ChangeEmailModal({ targetUser, onClose, onSuccess }) {
       setError(message)
       toast.error(message, { id: toastId })
     } finally {
+      submitLockRef.current = false
       setSubmitting(false)
     }
   }
@@ -79,11 +103,11 @@ export default function ChangeEmailModal({ targetUser, onClose, onSuccess }) {
         <div className="bg-navy-2/60 p-3 rounded-card text-xs space-y-1 font-mono text-ink-2 border border-navy-4">
           <div className="flex flex-wrap justify-between gap-2">
             <span>Account Name:</span>
-            <strong className="text-ink-1 font-sans">{targetUser?.name || '—'}</strong>
+            <strong className="text-ink-1 font-sans">{resolvedUser?.name || '—'}</strong>
           </div>
           <div className="flex flex-wrap justify-between gap-2">
             <span>Agent Code:</span>
-            <strong className="text-gold font-mono">{targetUser?.sponsorCode || '—'}</strong>
+            <strong className="text-gold font-mono">{resolvedUser?.sponsorCode || '—'}</strong>
           </div>
         </div>
 

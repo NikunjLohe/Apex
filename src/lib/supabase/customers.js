@@ -1,10 +1,10 @@
 // ============================================================================
 // APEX Supabase Data Access Layer — Customers Module
 // ============================================================================
-import { supabase, adminSupabase } from './client'
+import { supabase } from './client'
 import { normalizeCustomer } from './normalize'
 
-const client = adminSupabase || supabase
+const client = supabase
 
 export async function getCustomer(id) {
   const { data, error } = await client

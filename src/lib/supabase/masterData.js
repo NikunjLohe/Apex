@@ -1,10 +1,10 @@
 // ============================================================================
 // APEX Supabase Data Access Layer — Master Data Module (Plans, Commissions & Branches)
 // ============================================================================
-import { supabase, adminSupabase } from './client'
+import { supabase } from './client'
 import { mergePromotionRules } from '../mfa'
 
-const client = adminSupabase || supabase
+const client = supabase
 const SYSTEM_SETTINGS_SUMMARY_KEY = 'system_settings'
 const PROMOTION_RULES_SUMMARY_KEY = 'promotion_rules'
 

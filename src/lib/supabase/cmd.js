@@ -5,7 +5,7 @@
 // guards enforce strict agent isolation and Admin authorization.
 // Never auto-syncs closed past FYs, future FYs, or View As Agent sessions.
 // ============================================================================
-import { supabase, adminSupabase } from './client'
+import { supabase } from './client'
 import { normalizeCmdRecord, normalizeCmdContribution } from './normalize'
 import {
   getCurrentIstFinancialYear,
@@ -101,8 +101,7 @@ export async function syncCmdFinancialYear(fyStartYear) {
 export async function computeAgentCmdBreakdown({ agentId = null, fyStartYear = null } = {}) {
   const curFy = getCurrentIstFinancialYear().fyStartYear
   const fy = Number(fyStartYear) || curFy
-  const impersonating = isReadOnlyImpersonation()
-  const rpcClient = impersonating ? (adminSupabase || supabase) : supabase
+  const rpcClient = supabase
 
   const { data, error } = await rpcClient.rpc('compute_agent_cmd_breakdown', {
     p_agent_id: agentId || null,
@@ -148,7 +147,7 @@ export async function getAgentCmdDashboardData({ agentProfile, fyStartYear, auto
       await syncCmdFinancialYear(targetFy)
     }
 
-    const readClient = impersonating ? (adminSupabase || supabase) : supabase
+    const readClient = supabase
 
     const [recordsRes, contribRes] = await Promise.all([
       readClient

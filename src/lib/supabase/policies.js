@@ -1,10 +1,10 @@
 // ============================================================================
 // APEX Supabase Data Access Layer — Policies Module
 // ============================================================================
-import { supabase, adminSupabase } from './client'
+import { supabase } from './client'
 import { normalizePolicy } from './normalize'
 
-const client = adminSupabase || supabase
+const client = supabase
 
 export async function getPolicy(id) {
   let query = client

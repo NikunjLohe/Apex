@@ -1,10 +1,27 @@
 // ============================================================================
 // APEX Supabase Data Access Layer — Payouts Module
+// ----------------------------------------------------------------------------
+// All payout generation and status transitions execute exclusively via
+// transactional, atomic PostgreSQL SECURITY DEFINER RPCs
+// (`generate_monthly_payouts` and `update_payout_status_admin`).
 // ============================================================================
-import { supabase, adminSupabase } from './client'
+import { supabase } from './client'
 import { normalizePayout } from './normalize'
 
-const client = adminSupabase || supabase
+const client = supabase
+const inFlightPayoutOps = new Set()
+
+function assertNotImpersonating(actionLabel) {
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    const session = JSON.parse(sessionStorage.getItem('apex_impersonation') || '{}')
+    if (session?.active || session?.is_read_only) {
+      throw new Error(`READ-ONLY: ${actionLabel} is strictly disabled in View As Agent mode.`)
+    }
+  } catch (err) {
+    if (String(err?.message || '').startsWith('READ-ONLY:')) throw err
+  }
+}
 
 export async function listPayouts(filters = {}) {
   let query = client.from('payouts').select('*').order('generated_date', { ascending: false })
@@ -38,18 +55,14 @@ export async function getPayout(id) {
  * High-Risk Operation: Monthly payout consolidation via Supabase RPC.
  */
 export async function generateMonthlyPayouts(month, year) {
-  // Guard: View As Agent mode is strictly read-only
-  const session = JSON.parse(sessionStorage.getItem('apex_impersonation') || '{}')
-  if (session?.active || session?.is_read_only) {
-    throw new Error('READ-ONLY: Payout generation is strictly disabled in View As Agent mode.')
-  }
+  assertNotImpersonating('Payout generation')
 
   const { data: { session: authSession } } = await supabase.auth.getSession()
   if (!authSession) {
     throw new Error('Authentication session not found. Please log out and sign in again.')
   }
 
-  // Must use `supabase` (not `adminSupabase`) so the signed-in admin's JWT is sent
+  // Uses authenticated `supabase` client so the signed-in admin's JWT is sent
   // and `auth.uid()` resolves inside the PostgreSQL RPC.
   const { data, error } = await supabase.rpc('generate_monthly_payouts', {
     p_month: Number(month),
@@ -60,29 +73,49 @@ export async function generateMonthlyPayouts(month, year) {
   return data
 }
 
+/**
+ * updatePayoutStatus()
+ * Atomic, idempotent Admin-only payout status transition (`generated` -> `approved` -> `paid`)
+ * via PostgreSQL `update_payout_status_admin` RPC. Enforces paid-payout immutability,
+ * ₹100 minimum payout invariant, and synchronizes linked commission_ledger entries.
+ */
 export async function updatePayoutStatus(id, status, notes = null) {
-  // Guard: View As Agent mode is strictly read-only
-  const session = JSON.parse(sessionStorage.getItem('apex_impersonation') || '{}')
-  if (session?.active || session?.is_read_only) {
-    throw new Error('READ-ONLY: Payout state updates are strictly disabled in View As Agent mode.')
+  assertNotImpersonating('Payout state updates')
+
+  const cleanId = String(id || '').trim()
+  const cleanStatus = String(status || '').trim().toLowerCase()
+  if (!cleanId) throw new Error('Payout ID is required.')
+  if (cleanStatus !== 'approved' && cleanStatus !== 'paid') {
+    throw new Error(`Invalid payout target status: ${status}`)
   }
 
-  // Immutability Check: Paid payouts cannot be modified
-  const current = await getPayout(id)
-  if (current?.status === 'paid') {
-    throw new Error('IMMUTABLE: Paid payouts cannot be modified.')
+  const { data: { session: authSession } } = await supabase.auth.getSession()
+  if (!authSession) {
+    throw new Error('Authentication session not found. Please log out and sign in again.')
   }
 
-  const patch = { status, updated_at: new Date().toISOString() }
-  if (notes) patch.notes = notes
+  const lockKey = `payout:${cleanId}:${cleanStatus}`
+  if (inFlightPayoutOps.has(lockKey)) {
+    throw new Error('Payout status update is already in progress. Please wait.')
+  }
 
-  const { data, error } = await client
-    .from('payouts')
-    .update(patch)
-    .eq('id', id)
-    .select()
+  inFlightPayoutOps.add(lockKey)
+  try {
+    const { data, error } = await supabase.rpc('update_payout_status_admin', {
+      p_payout_id: cleanId,
+      p_next_status: cleanStatus,
+      p_notes: notes ? String(notes).trim() : null,
+    })
 
-  if (error) throw error
-  return data && data[0] ? normalizePayout(data[0]) : null
+    if (error) {
+      throw new Error(error.message || 'Failed to update payout status.')
+    }
+
+    if (data?.payout) {
+      return normalizePayout(data.payout)
+    }
+    return data
+  } finally {
+    inFlightPayoutOps.delete(lockKey)
+  }
 }
-

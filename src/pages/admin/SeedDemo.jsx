@@ -49,7 +49,7 @@ export default function SeedDemo() {
     setLogs(['Starting Seed Process...'])
     try {
       const settingsSnap = await getDoc(doc(db, 'config', 'settings'))
-      const agentPrefix = settingsSnap.exists() ? (settingsSnap.data().agentPrefix || 'KB') : 'KB'
+      const agentPrefix = settingsSnap.exists() ? (settingsSnap.data().agentPrefix || 'JJ') : 'JJ'
       // Ensure secondary app exists for auth creation
       const secondaryApp = getApps().length > 1 ? getApp('SecondaryApp') : initializeApp(firebaseConfig, 'SecondaryApp')
       const secondaryAuth = getAuth(secondaryApp)

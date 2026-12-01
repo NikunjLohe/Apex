@@ -1,0 +1,23 @@
+# ============================================================================
+# APEX Supabase Project Configuration — Edge Functions
+# ----------------------------------------------------------------------------
+# Privileged server-side Edge Functions run with gateway JWT verification
+# enabled AND independently verify the caller's session via Supabase Auth
+# (`auth.getUser(jwt)`) plus trusted database profile & permission checks.
+#
+# Required Edge Function Secrets (configured via Supabase Dashboard / CLI —
+# NEVER stored in repository or VITE_* frontend environment variables):
+#   - SUPABASE_URL
+#   - SUPABASE_ANON_KEY
+#   - SUPABASE_SERVICE_ROLE_KEY
+# Optional:
+#   - APEX_ALLOWED_ORIGIN (comma-separated origin allowlist)
+# ============================================================================
+
+project_id = "qiqjclgmetycxfjeozvm"
+
+[functions.create-member]
+verify_jwt = true
+
+[functions.update-member-email]
+verify_jwt = true
