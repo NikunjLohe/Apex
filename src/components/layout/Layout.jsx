@@ -32,6 +32,7 @@ const TITLES = [
   ['/admin/policies', 'Policies'],
   ['/admin/payouts', 'Payout Engine'],
   ['/admin/mfa', 'MFA Management'],
+  ['/admin/cmd-awards', 'CMD Annual Awards'],
   ['/admin/promotions', 'Promotions'],
   ['/admin/payment-import', 'Payment Engine'],
   ['/admin/import', 'Import Center'],

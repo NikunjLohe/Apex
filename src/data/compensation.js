@@ -130,20 +130,63 @@ export function getMfaTermWeight(termYears) {
   return MFA_TERM_WEIGHTS[yrs] ?? 0.25
 }
 
-/** Official Promotion Quota and Monthly Incentive Structure (Synced with Apex Reward Chart).
- * Ranks 1–10 carry Monthly MFA Targets & Rewards; Ranks 11–18 have no MFA (0 / 0).
+/** Annual CMD Award Slabs (Indian Financial Year: 1 April – 31 March).
+ * Ranks 1–10 use the official annual CMD targets & cash rewards;
+ * Ranks 11–18 preserve their existing CMD award targets & rewards unchanged.
+ */
+export const CMD_ANNUAL_SLABS = {
+  1:  { rank: 1,  code: 'AO',  name: 'Administrative Officer',          cmdTarget: 500000,    cmdReward: 10000,   tier: 'ranks_1_10' },
+  2:  { rank: 2,  code: 'AM',  name: 'Assistant Manager',               cmdTarget: 1500000,   cmdReward: 15000,   tier: 'ranks_1_10' },
+  3:  { rank: 3,  code: 'ADM', name: 'Administrative Division Manager', cmdTarget: 2500000,   cmdReward: 25000,   tier: 'ranks_1_10' },
+  4:  { rank: 4,  code: 'DM',  name: 'Division Manager',                cmdTarget: 4000000,   cmdReward: 40000,   tier: 'ranks_1_10' },
+  5:  { rank: 5,  code: 'SDM', name: 'Senior Division Manager',         cmdTarget: 6000000,   cmdReward: 60000,   tier: 'ranks_1_10' },
+  6:  { rank: 6,  code: 'CM',  name: 'Chief Manager',                   cmdTarget: 8000000,   cmdReward: 80000,   tier: 'ranks_1_10' },
+  7:  { rank: 7,  code: 'AGM', name: 'Assistant General Manager',       cmdTarget: 12000000,  cmdReward: 120000,  tier: 'ranks_1_10' },
+  8:  { rank: 8,  code: 'GM',  name: 'General Manager',                 cmdTarget: 15000000,  cmdReward: 150000,  tier: 'ranks_1_10' },
+  9:  { rank: 9,  code: 'ZM',  name: 'Zonal Manager',                   cmdTarget: 20000000,  cmdReward: 225000,  tier: 'ranks_1_10' },
+  10: { rank: 10, code: 'ED',  name: 'Executive Director',              cmdTarget: 30000000,  cmdReward: 350000,  tier: 'ranks_1_10' },
+  11: { rank: 11, code: 'SED', name: 'Sr. Executive Director',          cmdTarget: 30000000,  cmdReward: 225000,  tier: 'ranks_11_18' },
+  12: { rank: 12, code: 'MD',  name: 'Marketing Director',              cmdTarget: 40000000,  cmdReward: 300000,  tier: 'ranks_11_18' },
+  13: { rank: 13, code: 'CMD', name: 'Chief Marketing Director',        cmdTarget: 55000000,  cmdReward: 412500,  tier: 'ranks_11_18' },
+  14: { rank: 14, code: 'AVP', name: 'Asst. Vice President',            cmdTarget: 70000000,  cmdReward: 525000,  tier: 'ranks_11_18' },
+  15: { rank: 15, code: 'VP',  name: 'Vice President',                  cmdTarget: 90000000,  cmdReward: 675000,  tier: 'ranks_11_18' },
+  16: { rank: 16, code: 'SVP', name: 'Senior Vice President',           cmdTarget: 110000000, cmdReward: 550000,  tier: 'ranks_11_18' },
+  17: { rank: 17, code: 'EVP', name: 'Executive Vice President',        cmdTarget: 150000000, cmdReward: 750000,  tier: 'ranks_11_18' },
+  18: { rank: 18, code: 'MGD', name: 'Managing Director',               cmdTarget: 200000000, cmdReward: 1000000, tier: 'ranks_11_18' },
+}
+
+export function getCmdSlabForRank(rankOrCode) {
+  if (rankOrCode == null) {
+    return { ...CMD_ANNUAL_SLABS[1], applicable: true }
+  }
+  const asNum = Number(rankOrCode)
+  if (!isNaN(asNum) && asNum > 0) {
+    const slab = CMD_ANNUAL_SLABS[asNum]
+    if (!slab) return { rank: asNum, code: '', name: '', cmdTarget: 0, cmdReward: 0, applicable: false }
+    return { ...slab, applicable: slab.cmdTarget > 0 && slab.cmdReward > 0 }
+  }
+  const upper = String(rankOrCode).toUpperCase().trim()
+  const match = Object.values(CMD_ANNUAL_SLABS).find((s) => s.code === upper)
+  return match
+    ? { ...match, applicable: match.cmdTarget > 0 && match.cmdReward > 0 }
+    : { rank: 0, code: upper, name: '', cmdTarget: 0, cmdReward: 0, applicable: false }
+}
+
+/** Official Promotion Quota and Monthly/Annual Incentive Structure (Synced with Apex Reward Chart).
+ * Ranks 1–10 carry Monthly MFA Targets & Rewards and Annual CMD Targets & Cash Rewards;
+ * Ranks 11–18 have no MFA (0 / 0) and retain their existing CMD award targets & rewards.
  */
 export const DEFAULT_PROMOTION_RULES = {
-  AO:  { businessTarget: 50000,   requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 3000,  mfaTarget: 50000,   pb: 0,     pbTarget: 0,        cmd: 3000,    cmdTarget: 300000 },
-  AM:  { businessTarget: 150000,  requiredPromotedRank: 'AO',  requiredPromotedCount: 3, promoteeLabel: '3 promoted AO',        mfa: 5000,  mfaTarget: 350000,  pb: 0,     pbTarget: 0,        cmd: 9000,    cmdTarget: 900000 },
-  ADM: { businessTarget: 300000,  requiredPromotedRank: 'AM',  requiredPromotedCount: 2, altRequiredPromotedRank: 'AO', altRequiredPromotedCount: 6, promoteeLabel: '2 pro AM / 6 pro AO', mfa: 8000, mfaTarget: 550000, pb: 0, pbTarget: 0, cmd: 15000, cmdTarget: 1500000 },
-  DM:  { businessTarget: 500000,  requiredPromotedRank: 'ADM', requiredPromotedCount: 2, promoteeLabel: '2 ADM promoted',       mfa: 10000, mfaTarget: 800000,  pb: 3000,  pbTarget: 200000,   cmd: 25000,   cmdTarget: 2500000 },
-  SDM: { businessTarget: 750000,  requiredPromotedRank: 'DM',  requiredPromotedCount: 2, promoteeLabel: '2 DM promoted',        mfa: 12000, mfaTarget: 1200000, pb: 4000,  pbTarget: 500000,   cmd: 40000,   cmdTarget: 4000000 },
-  CM:  { businessTarget: 1500000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 15000, mfaTarget: 1800000, pb: 6000,  pbTarget: 800000,   cmd: 60000,   cmdTarget: 6000000 },
-  AGM: { businessTarget: 2000000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 18000, mfaTarget: 2500000, pb: 7000,  pbTarget: 1000000,  cmd: 80000,   cmdTarget: 8000000 },
-  GM:  { businessTarget: 3000000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 20000, mfaTarget: 3200000, pb: 8000,  pbTarget: 1500000,  cmd: 100000,  cmdTarget: 10000000 },
-  ZM:  { businessTarget: 4500000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 25000, mfaTarget: 4000000, pb: 9000,  pbTarget: 2000000,  cmd: 150000,  cmdTarget: 15000000 },
-  ED:  { businessTarget: 6000000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 30000, mfaTarget: 5000000, pb: 10000, pbTarget: 3000000,  cmd: 200000,  cmdTarget: 20000000 },
+  AO:  { businessTarget: 50000,   requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 3000,  mfaTarget: 50000,   pb: 0,     pbTarget: 0,        cmd: 10000,   cmdTarget: 500000 },
+  AM:  { businessTarget: 150000,  requiredPromotedRank: 'AO',  requiredPromotedCount: 3, promoteeLabel: '3 promoted AO',        mfa: 5000,  mfaTarget: 350000,  pb: 0,     pbTarget: 0,        cmd: 15000,   cmdTarget: 1500000 },
+  ADM: { businessTarget: 300000,  requiredPromotedRank: 'AM',  requiredPromotedCount: 2, altRequiredPromotedRank: 'AO', altRequiredPromotedCount: 6, promoteeLabel: '2 pro AM / 6 pro AO', mfa: 8000, mfaTarget: 550000, pb: 0, pbTarget: 0, cmd: 25000, cmdTarget: 2500000 },
+  DM:  { businessTarget: 500000,  requiredPromotedRank: 'ADM', requiredPromotedCount: 2, promoteeLabel: '2 ADM promoted',       mfa: 10000, mfaTarget: 800000,  pb: 3000,  pbTarget: 200000,   cmd: 40000,   cmdTarget: 4000000 },
+  SDM: { businessTarget: 750000,  requiredPromotedRank: 'DM',  requiredPromotedCount: 2, promoteeLabel: '2 DM promoted',        mfa: 12000, mfaTarget: 1200000, pb: 4000,  pbTarget: 500000,   cmd: 60000,   cmdTarget: 6000000 },
+  CM:  { businessTarget: 1500000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 15000, mfaTarget: 1800000, pb: 6000,  pbTarget: 800000,   cmd: 80000,   cmdTarget: 8000000 },
+  AGM: { businessTarget: 2000000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 18000, mfaTarget: 2500000, pb: 7000,  pbTarget: 1000000,  cmd: 120000,  cmdTarget: 12000000 },
+  GM:  { businessTarget: 3000000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 20000, mfaTarget: 3200000, pb: 8000,  pbTarget: 1500000,  cmd: 150000,  cmdTarget: 15000000 },
+  ZM:  { businessTarget: 4500000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 25000, mfaTarget: 4000000, pb: 9000,  pbTarget: 2000000,  cmd: 225000,  cmdTarget: 20000000 },
+  ED:  { businessTarget: 6000000, requiredPromotedRank: '',    requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 30000, mfaTarget: 5000000, pb: 10000, pbTarget: 3000000,  cmd: 350000,  cmdTarget: 30000000 },
   SED: { businessTarget: 7500000,  requiredPromotedRank: '',   requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 0,     mfaTarget: 0,       pb: 15000, pbTarget: 4000000,  cmd: 225000,  cmdTarget: 30000000 },
   MD:  { businessTarget: 9000000,  requiredPromotedRank: '',   requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 0,     mfaTarget: 0,       pb: 20000, pbTarget: 5000000,  cmd: 300000,  cmdTarget: 40000000 },
   CMD: { businessTarget: 12000000, requiredPromotedRank: '',   requiredPromotedCount: 0, promoteeLabel: '—',                    mfa: 0,     mfaTarget: 0,       pb: 25000, pbTarget: 6000000,  cmd: 412500,  cmdTarget: 55000000 },

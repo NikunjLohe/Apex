@@ -310,3 +310,100 @@ export function normalizeMfaHierarchyIssue(i) {
     detectedAt: i.detected_at,
   }
 }
+
+export function normalizeCmdRecord(r) {
+  if (!r) return null
+  const fyStart = Number(r.fy_start_year ?? r.fyStartYear ?? 2026)
+  const fyEnd = Number(r.fy_end_year ?? r.fyEndYear ?? fyStart + 1)
+  const rawMonthly = Array.isArray(r.monthly_breakdown ?? r.monthlyBreakdown)
+    ? (r.monthly_breakdown ?? r.monthlyBreakdown)
+    : []
+
+  const monthlyBreakdown = rawMonthly.map((m) => ({
+    month: Number(m.month || 0),
+    year: Number(m.year || 0),
+    label: m.label || '',
+    rawTotal: Number(m.raw_total ?? m.rawTotal ?? 0),
+    rdCmd: Number(m.rd_cmd ?? m.rdCmd ?? 0),
+    fdCmd: Number(m.fd_cmd ?? m.fdCmd ?? 0),
+    pensionCmd: Number(m.pension_cmd ?? m.pensionCmd ?? 0),
+    totalCmd: Number(m.total_cmd ?? m.totalCmd ?? 0),
+    rdInstallmentsCount: Number(m.rd_installments_count ?? m.rdInstallmentsCount ?? 0),
+    entriesCount: Number(m.entries_count ?? m.entriesCount ?? 0),
+  }))
+
+  return {
+    id: r.id || r.record_id || null,
+    agentId: r.agent_id || r.agentId,
+    agentName: r.agent_name_snapshot || r.agentName || r.profiles?.name || '—',
+    sponsorCode: r.sponsor_code_snapshot || r.sponsorCode || r.profiles?.sponsor_code || '—',
+    fyStartYear: fyStart,
+    fyEndYear: fyEnd,
+    fyLabel: r.fy_label || r.fyLabel || `FY ${fyStart}-${String(fyEnd).slice(-2)}`,
+    fyDisplayLabel: `FY ${fyStart}–${String(fyEnd).slice(-2)}`,
+    fyStartDate: r.fy_start_date || r.fyStartDate || `${fyStart}-04-01`,
+    fyEndDate: r.fy_end_date || r.fyEndDate || `${fyEnd}-03-31`,
+
+    rankSnapshot: Number(r.rank_snapshot ?? r.rankSnapshot ?? 1),
+    rankCodeSnapshot: r.rank_code_snapshot || r.rankCodeSnapshot || 'AO',
+    rankNameSnapshot: r.rank_name_snapshot || r.rankNameSnapshot || 'Administrative Officer',
+    agentStatusSnapshot: r.agent_status_snapshot || r.agentStatusSnapshot || 'active',
+    cmdTarget: Number(r.cmd_target_snapshot ?? r.cmd_target ?? r.cmdTarget ?? 0),
+    cmdReward: Number(r.cmd_reward_snapshot ?? r.cmd_reward ?? r.cmdReward ?? 0),
+
+    rawBusinessTotal: Number(r.raw_business_total ?? r.rawBusinessTotal ?? 0),
+    rdRawBusiness: Number(r.rd_raw_business ?? r.rdRawBusiness ?? 0),
+    fdRawBusiness: Number(r.fd_raw_business ?? r.fdRawBusiness ?? 0),
+    pensionRawBusiness: Number(r.pension_raw_business ?? r.pensionRawBusiness ?? 0),
+
+    totalCmdBusiness: Number(r.total_cmd_business ?? r.totalCmdBusiness ?? 0),
+    rdCmdBusiness: Number(r.rd_cmd_business ?? r.rdCmdBusiness ?? 0),
+    fdCmdBusiness: Number(r.fd_cmd_business ?? r.fdCmdBusiness ?? 0),
+    pensionCmdBusiness: Number(r.pension_cmd_business ?? r.pensionCmdBusiness ?? 0),
+
+    remainingAmount: Number(r.remaining_amount ?? r.remainingAmount ?? 0),
+    achievementPct: Number(r.achievement_pct ?? r.achievementPct ?? 0),
+    isQualified: Boolean(r.is_qualified ?? r.isQualified),
+    rewardEarned: Number(r.reward_earned ?? r.rewardEarned ?? 0),
+    status: r.status || 'in_progress',
+    awardPayoutStatus: r.award_payout_status || r.awardPayoutStatus || 'pending',
+
+    rdInstallmentsCount: Number(r.rd_installments_count ?? r.rdInstallmentsCount ?? 0),
+    contributionsCount: Number(r.contributions_count ?? r.contributionsCount ?? 0),
+    monthlyBreakdown,
+
+    isLocked: Boolean(r.is_locked ?? r.isLocked),
+    lockedAt: r.locked_at || r.lockedAt || null,
+    lockedBy: r.locked_by || r.lockedBy || null,
+    achievedAt: r.achieved_at || r.achievedAt || null,
+    lastCalculatedAt: r.last_calculated_at || r.lastCalculatedAt || null,
+    createdAt: r.created_at || r.createdAt || null,
+    updatedAt: r.updated_at || r.updatedAt || null,
+  }
+}
+
+export function normalizeCmdContribution(c) {
+  if (!c) return null
+  return {
+    id: c.id || c.payment_id,
+    cmdRecordId: c.cmd_record_id || c.cmdRecordId || null,
+    agentId: c.agent_id || c.agentId,
+    fyStartYear: Number(c.fy_start_year ?? c.fyStartYear ?? 2026),
+    policyId: c.policy_id || c.policyId,
+    paymentId: c.payment_id || c.paymentId || null,
+    policyNumber: c.policy_number || c.policyNumber || '—',
+    customerId: c.customer_id || c.customerId || null,
+    customerName: c.customer_name || c.customerName || '—',
+    planCode: c.plan_code || c.planCode || '—',
+    planType: String(c.plan_type || c.planType || 'RD').toUpperCase(),
+    durationYears: Number(c.duration_years ?? c.durationYears ?? 1),
+    installmentNumber: Number(c.installment_number ?? c.installmentNumber ?? 1),
+    businessDate: c.business_date || c.businessDate || null,
+    month: Number(c.month || 0),
+    year: Number(c.year || 0),
+    rawBusinessAmount: Number(c.raw_business_amount ?? c.rawBusinessAmount ?? 0),
+    weightPercentage: Number(c.weight_percentage ?? c.weightPercentage ?? 100),
+    cmdEligibleAmount: Number(c.cmd_eligible_amount ?? c.cmdEligibleAmount ?? 0),
+    createdAt: c.created_at || c.createdAt || null,
+  }
+}

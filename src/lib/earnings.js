@@ -9,8 +9,8 @@ import { toDate } from '../utils/format'
 import { startOfMonth } from 'date-fns'
 
 const CMD_RULES = {
-  minInstallments: 12,
-  weightByYear: { 1: 1, 2: 1, 3: 1, 4: 1, 5: 1 },
+  minInstallments: 1,
+  weightByYear: { 1: 0.25, 2: 0.5, 3: 1, 4: 1, 5: 1 },
   mainLegShare: 0.8,
   otherLegsMin: 0.2
 }
