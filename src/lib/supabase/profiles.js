@@ -40,13 +40,33 @@ export async function listProfiles(filters = {}) {
   return (data || []).map(normalizeProfile)
 }
 
+function toNullableUuid(value) {
+  if (value === null || value === undefined) return null
+  const clean = String(value).trim()
+  return clean.length > 0 ? clean : null
+}
+
+function toNullableText(value, { uppercase = false } = {}) {
+  if (value === null || value === undefined) return null
+  const clean = String(value).trim()
+  if (!clean) return null
+  return uppercase ? clean.toUpperCase() : clean
+}
+
 export async function updateAllowedProfileFields(id, updates) {
   // Restrict to allowed non-privileged fields
   const allowed = {}
-  if (updates.name !== undefined) allowed.name = updates.name
-  if (updates.phone !== undefined) allowed.phone = updates.phone
-  if (updates.panNumber !== undefined) allowed.pan_number = updates.panNumber
+  if (updates.name !== undefined) {
+    const cleanName = String(updates.name).trim()
+    if (cleanName) allowed.name = cleanName
+  }
+  if (updates.phone !== undefined) allowed.phone = toNullableText(updates.phone)
+  if (updates.panNumber !== undefined) allowed.pan_number = toNullableText(updates.panNumber, { uppercase: true })
   if (updates.bankDetails !== undefined) allowed.bank_details = updates.bankDetails
+
+  if (Object.keys(allowed).length === 0) {
+    return getProfile(id)
+  }
 
   const { data, error } = await client
     .from('profiles')
@@ -93,13 +113,26 @@ export async function getDownline(agentId) {
 
 export async function updateProfile(id, updates) {
   const patch = {}
-  if (updates.name !== undefined) patch.name = updates.name
-  if (updates.phone !== undefined) patch.phone = updates.phone
-  if (updates.rank !== undefined) patch.rank = updates.rank
+  if (updates.name !== undefined) {
+    const cleanName = String(updates.name).trim()
+    if (cleanName) patch.name = cleanName
+  }
+  if (updates.phone !== undefined) patch.phone = toNullableText(updates.phone)
+  if (updates.rank !== undefined && updates.rank !== '' && updates.rank !== null) {
+    const rankNum = Number(updates.rank)
+    if (Number.isFinite(rankNum)) patch.rank = rankNum
+  }
   if (updates.status !== undefined) patch.status = updates.status
-  if (updates.branchId !== undefined) patch.branch_id = updates.branchId
-  if (updates.panNumber !== undefined) patch.pan_number = updates.panNumber
+  if (updates.branchId !== undefined) patch.branch_id = toNullableUuid(updates.branchId)
+  if (updates.sponsorId !== undefined || updates.referredBy !== undefined) {
+    const rawSponsor = updates.sponsorId !== undefined ? updates.sponsorId : updates.referredBy
+    patch.sponsor_id = toNullableUuid(rawSponsor)
+  }
+  if (updates.panNumber !== undefined) patch.pan_number = toNullableText(updates.panNumber, { uppercase: true })
   if (updates.bankDetails !== undefined) patch.bank_details = updates.bankDetails
+  if (updates.isSuperAdmin !== undefined) patch.is_super_admin = Boolean(updates.isSuperAdmin)
+  if (updates.isAdmin !== undefined) patch.is_admin = Boolean(updates.isAdmin)
+  if (updates.role !== undefined) patch.role = updates.role
 
   const { data, error } = await client
     .from('profiles')

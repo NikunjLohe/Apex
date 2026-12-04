@@ -35,3 +35,4 @@ export const IClock = (p) => (<S {...p}><circle cx="12" cy="12" r="9"/><path d="
 export const IPhone = (p) => (<S {...p}><path d="M5 3h4l1 5-2.5 1.5a11 11 0 005 5L18 12l5 1v4a2 2 0 01-2 2A16 16 0 013 5a2 2 0 012-2z"/></S>)
 export const IEdit = (p) => (<S {...p}><path d="M4 20h4l10-10-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></S>)
 export const IMail = (p) => (<S {...p}><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></S>)
+export const ITrash = (p) => (<S {...p}><path d="M3 6h18"/><path d="M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6M14 11v6"/></S>)

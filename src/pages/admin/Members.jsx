@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import { profilesAPI, masterDataAPI, authAPI } from '../../lib/supabase'
+import { deleteMember } from '../../lib/admin'
 import { fmtDate } from '../../utils/format'
 import RankBadge from '../../components/ui/RankBadge'
 import StatusBadge from '../../components/ui/StatusBadge'
 import EmptyState from '../../components/ui/EmptyState'
 import { SkeletonTable } from '../../components/ui/LoadingSkeleton'
-import { IPlus, IUsers, ISearch, IShield } from '../../components/ui/icons'
+import { IPlus, IUsers, ISearch, IShield, ITrash } from '../../components/ui/icons'
 import MemberModal from '../../components/MemberModal'
 import ChangeEmailModal from '../../components/ChangeEmailModal'
 import toast from 'react-hot-toast'
@@ -24,6 +25,9 @@ export default function Members() {
   const [modal, setModal] = useState(null) // { mode:'new'|'edit', member }
   const [resetTarget, setResetTarget] = useState(null) // member for password reset
   const [changeEmailTarget, setChangeEmailTarget] = useState(null) // member for email change
+  const [deleteTarget, setDeleteTarget] = useState(null) // member for permanent deletion
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [resetting, setResetting] = useState(false)
   const navigate = useNavigate()
   const { user: currentUser, profile: currentProfile, isSuperAdmin } = useAuth()
@@ -116,6 +120,42 @@ export default function Members() {
   const branchName = (bid) => branchesList.find((b) => b.id === bid)?.name || '—'
   const memberName = (uid) => membersList.find((m) => m.id === uid)?.name || '—'
 
+  const canDeleteMember = (m) => {
+    if (!isSuperAdmin || !m?.id) return false
+    if (m.id === currentUser?.id || m.id === currentProfile?.id) return false
+    if (m.isSuperAdmin || String(m.role || '').toLowerCase() === 'super_admin') return false
+    return true
+  }
+
+  const openDeleteModal = (m) => {
+    setDeleteError('')
+    setDeleteTarget(m)
+  }
+
+  const handleDeleteMember = async () => {
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
+    setDeleteError('')
+    const toastId = toast.loading(`Deleting ${deleteTarget.name}…`)
+    try {
+      await deleteMember(deleteTarget.id)
+      toast.success(
+        `Deleted ${deleteTarget.name}${deleteTarget.sponsorCode ? ` (${deleteTarget.sponsorCode})` : ''}.`,
+        { id: toastId }
+      )
+      setDeleteTarget(null)
+      setDeleteError('')
+      await loadData()
+    } catch (err) {
+      const msg = err?.message || 'Failed to delete member.'
+      console.error('[Members] Delete failed:', err)
+      setDeleteError(msg)
+      toast.error(msg, { id: toastId })
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   const handleWhatsApp = (m) => {
     const cleanPhone = (m.phone || '').replace(/\D/g, '')
     if (!cleanPhone) {
@@ -206,6 +246,9 @@ Please log in to manage your performance, customer onboarding, and commissions.`
                   )}
                   <button type="button" onClick={() => setResetTarget(m)} className="px-2.5 py-1 rounded border border-amber-400/30 text-amber-400 font-semibold">Reset PW</button>
                   <button type="button" onClick={() => setModal({ mode: 'edit', member: m })} className="px-2.5 py-1 rounded border border-navy-4 text-ink-1 font-semibold">Edit</button>
+                  {canDeleteMember(m) && (
+                    <button type="button" onClick={() => openDeleteModal(m)} className="px-2.5 py-1 rounded border border-red-500/40 text-red-600 font-semibold">Delete</button>
+                  )}
                 </div>
               </div>
             ))}
@@ -268,6 +311,9 @@ Please log in to manage your performance, customer onboarding, and commissions.`
                       )}
                       <button type="button" onClick={() => setResetTarget(m)} className="text-xs font-semibold text-amber-400 hover:underline">Reset Password</button>
                       <button type="button" onClick={() => setModal({ mode: 'edit', member: m })} className="text-xs font-semibold text-gold hover:underline">Edit</button>
+                      {canDeleteMember(m) && (
+                        <button type="button" onClick={() => openDeleteModal(m)} className="text-xs font-semibold text-red-600 hover:underline">Delete</button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -319,6 +365,53 @@ Please log in to manage your performance, customer onboarding, and commissions.`
                 className="btn-gold py-2 px-4 text-xs font-bold uppercase bg-amber-500 text-navy-1 hover:bg-amber-400 w-full sm:w-auto justify-center"
               >
                 {resetting ? 'Initiating...' : 'Confirm Reset Password'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Member Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-1/80 backdrop-blur-sm p-3 sm:p-4">
+          <div className="card w-full max-w-md p-4 sm:p-6 space-y-4 border border-red-500/30 max-h-[90dvh] overflow-y-auto">
+            <h3 className="text-lg font-bold text-ink-1 flex items-center gap-2">
+              <ITrash size={20} className="text-red-600" /> Delete Member
+            </h3>
+            <p className="text-xs text-ink-2 leading-relaxed">
+              Are you sure you want to permanently delete <strong className="text-ink-1">{deleteTarget.name}</strong>{' '}
+              (<span className="font-mono text-gold-1">{deleteTarget.sponsorCode || '—'}</span>)? This removes their profile and portal login account and cannot be undone.
+            </p>
+            <div className="bg-navy-3/60 p-3 rounded text-xs space-y-1 font-mono text-ink-2 border border-navy-4">
+              <div className="truncate">Email: {deleteTarget.email}</div>
+              <div>Agent Code: {deleteTarget.sponsorCode || '—'}</div>
+              <div>Rank: {deleteTarget.rank || '—'} · Status: {deleteTarget.status || 'active'}</div>
+            </div>
+            <p className="text-[11px] text-ink-2 leading-relaxed">
+              Members with downline agents, customers, policies, payments, commissions, payouts, or historical MFA/CMD records are protected from deletion — set their Status to <strong className="text-ink-1">Inactive</strong> instead.
+            </p>
+            {deleteError && (
+              <div className="rounded border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-700 leading-relaxed">
+                {deleteError}
+              </div>
+            )}
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 sm:gap-3 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => { setDeleteTarget(null); setDeleteError('') }}
+                className="btn-ghost py-2 px-4 text-xs font-bold uppercase w-full sm:w-auto justify-center"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDeleteMember}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white py-2 px-4 text-xs font-bold uppercase w-full sm:w-auto transition-colors"
+              >
+                <ITrash size={14} />
+                {deleting ? 'Deleting...' : 'Delete Member'}
               </button>
             </div>
           </div>

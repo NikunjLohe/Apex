@@ -239,6 +239,8 @@ export default function MemberModal({ modal, branches, members, settings, fyStar
     if (selectedSponsor) {
       // Ranks strictly below the effective sponsor's rank
       list = list.filter(r => r.rank < selectedSponsor.rank || r.rank === m?.rank)
+    } else if (isEdit && isSuperAdmin) {
+      // Super Admin editing a root agent (no sponsor) can keep or assign any active rank
     } else if (isEdit && m?.rank) {
       list = list.filter(r => r.rank === m.rank)
     } else if (!isEdit && isSuperAdmin) {
@@ -344,10 +346,15 @@ export default function MemberModal({ modal, branches, members, settings, fyStar
 
       form.referredBy = finalReferredBy
 
-      // Frontend Sponsor Rank restriction
-      if (finalReferredBy) {
+      // Frontend Sponsor Rank restriction (enforce on creation or when rank/sponsor changes)
+      const rankOrSponsorChanged =
+        !isEdit ||
+        Number(form.rank) !== Number(m?.rank) ||
+        (finalReferredBy || null) !== (m?.referredBy || null)
+
+      if (finalReferredBy && rankOrSponsorChanged) {
         const sponsorObj = (members || []).find(u => u.id === finalReferredBy)
-        if (sponsorObj) {
+        if (sponsorObj && !sponsorObj.isSuperAdmin) {
           const sponsorRank = Number(sponsorObj.rank || 1)
           const recruitRank = Number(form.rank)
           if (recruitRank >= sponsorRank) {
@@ -360,8 +367,13 @@ export default function MemberModal({ modal, branches, members, settings, fyStar
 
       const cleanForm = { ...form }
       delete cleanForm.sponsorCodeInput
+      cleanForm.branchId = cleanForm.branchId && String(cleanForm.branchId).trim() ? String(cleanForm.branchId).trim() : null
+      cleanForm.referredBy = finalReferredBy || null
 
       if (isEdit) {
+        if (!isSuperAdmin || Boolean(cleanForm.isSuperAdmin) === Boolean(m?.isSuperAdmin)) {
+          delete cleanForm.isSuperAdmin
+        }
         await updateMember(m.id, cleanForm)
         toast.success('Member updated')
         onClose()
@@ -1024,7 +1036,7 @@ _Welcome to the Apex Family!_`
           )}
 
           {activeTab === 'edit' && (
-            <form id="edit-member-form" className="space-y-3.5 pt-1" onSubmit={handleSubmit(submit)}>
+            <form id="edit-member-form" className="space-y-3.5 pt-1" onSubmit={handleSubmit(submit, onInvalid)}>
               {/* Fake fields to defeat browser autofill */}
               <div style={{ position: 'absolute', opacity: 0, height: 0, width: 0, overflow: 'hidden' }}>
                 <input type="text" name="chrome-username-dummy" tabIndex="-1" />
@@ -1112,7 +1124,7 @@ _Welcome to the Apex Family!_`
             <button
               type="submit"
               form="edit-member-form"
-              disabled={saving || cannotRecruit || !selectedSponsor}
+              disabled={saving || cannotRecruit || Boolean(sponsorCodeInputVal?.trim() && !selectedSponsor)}
               className="btn-gold px-6 w-full sm:w-auto justify-center"
             >
               {saving ? 'Saving...' : 'Save Settings'}

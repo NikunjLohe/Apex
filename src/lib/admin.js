@@ -1,10 +1,10 @@
 // ============================================================================
 // Admin operations: member + branch management (Supabase Backend)
 // ----------------------------------------------------------------------------
-// Privileged Auth/Profile provisioning (`createMember`, `changeMemberEmail`)
-// executes exclusively inside authenticated server-side Supabase Edge Functions
-// (`create-member` and `update-member-email`). The frontend never holds or uses
-// any Supabase service-role credentials.
+// Privileged Auth/Profile operations (`createMember`, `changeMemberEmail`,
+// `deleteMember`) execute exclusively inside authenticated server-side Supabase
+// Edge Functions (`create-member`, `update-member-email`, and `delete-member`).
+// The frontend never holds or uses any Supabase service-role credentials.
 // ============================================================================
 import { supabase } from './supabase/client'
 import { updateProfile } from './supabase/profiles'
@@ -226,11 +226,69 @@ export async function createMember(form, tempPassword) {
 
 export async function updateMember(uid, data) {
   assertNotImpersonating('Member profile updates')
-  const cleanData = { ...data }
+  const cleanData = { ...(data || {}) }
   delete cleanData.email
   delete cleanData.sponsorCode
+  delete cleanData.password
+  delete cleanData.sponsorCodeInput
+
+  if ('branchId' in cleanData) {
+    cleanData.branchId =
+      cleanData.branchId && String(cleanData.branchId).trim()
+        ? String(cleanData.branchId).trim()
+        : null
+  }
+  if ('referredBy' in cleanData) {
+    cleanData.referredBy =
+      cleanData.referredBy && String(cleanData.referredBy).trim()
+        ? String(cleanData.referredBy).trim()
+        : null
+  }
+  if ('sponsorId' in cleanData) {
+    cleanData.sponsorId =
+      cleanData.sponsorId && String(cleanData.sponsorId).trim()
+        ? String(cleanData.sponsorId).trim()
+        : null
+  }
 
   return updateProfile(uid, cleanData)
+}
+
+/**
+ * Permanently delete a member's Auth + Profile account via the authenticated
+ * server-side `delete-member` Edge Function (strictly Super Admin ONLY).
+ * Blocks deletion when linked downline, customers, policies, payments,
+ * commissions, payouts, or historical/locked MFA/CMD records exist.
+ */
+export async function deleteMember(targetUid) {
+  assertNotImpersonating('Member deletion')
+
+  const cleanUid = String(targetUid || '').trim()
+  if (!cleanUid) {
+    throw new Error('Target member identifier is required.')
+  }
+
+  const dedupeFingerprint = `delete-member|${cleanUid}`
+  if (inFlightRequests.has(dedupeFingerprint)) {
+    throw new Error('Member deletion is already in progress. Please wait.')
+  }
+
+  const idempotencyKey = generateClientRequestId('dm')
+  const requestPromise = invokePrivilegedFunction(
+    'delete-member',
+    { targetUid: cleanUid },
+    {
+      idempotencyKey,
+      fallbackError: 'Failed to delete member account.',
+    }
+  )
+
+  inFlightRequests.set(dedupeFingerprint, requestPromise)
+  try {
+    return await requestPromise
+  } finally {
+    inFlightRequests.delete(dedupeFingerprint)
+  }
 }
 
 export async function createBranch(form, _existingBranches = []) {

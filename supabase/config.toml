@@ -21,3 +21,6 @@ verify_jwt = true
 
 [functions.update-member-email]
 verify_jwt = true
+
+[functions.delete-member]
+verify_jwt = true
