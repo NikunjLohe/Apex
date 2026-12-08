@@ -1,4 +1,4 @@
-import { productLongLabel, productShortLabel } from '../../data/products'
+import { productLongLabel, productShortLabel, getProductForRecord } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { format } from 'date-fns'
@@ -251,9 +251,13 @@ export default function CollectPayment() {
   const expectedDirectRatePct = useMemo(() => {
     if (!selectedPolicy) return null
     const code = String(selectedPolicy.planCode || selectedPolicy.type || '').toUpperCase()
-    const rate = commissionMaster?.[code]?.[activeCommissionYear]?.[servicingAgentRankCode]
+    // Ranks 1–10 use the JJ product rate sheet (e.g. JJMWP-3Y); ranks 11–18 keep plan_code rates
+    const productKey = `${getProductForRecord(selectedPolicy).code}-${policyTermYears}Y`
+    const rankNum = Number(selectedAgent?.rank || 1)
+    const productRate = rankNum <= 10 ? commissionMaster?.[productKey]?.[activeCommissionYear]?.[servicingAgentRankCode] : undefined
+    const rate = productRate !== undefined ? productRate : commissionMaster?.[code]?.[activeCommissionYear]?.[servicingAgentRankCode]
     return rate !== undefined ? Number(rate) : null
-  }, [selectedPolicy, commissionMaster, activeCommissionYear, servicingAgentRankCode])
+  }, [selectedPolicy, selectedAgent, policyTermYears, commissionMaster, activeCommissionYear, servicingAgentRankCode])
 
   // ───────────────────────────────────────────────────────────────────────────
   // STEP 4: Validate Installment Details Form
