@@ -3,6 +3,7 @@
 // ============================================================================
 import { supabase } from './client'
 import { normalizeCommissionLedger } from './normalize'
+import { attachProductCodes } from './policies'
 
 const client = supabase
 
@@ -22,7 +23,7 @@ function applyCommissionFilters(query, filters) {
 
 export async function listCommissionLedger(filters = {}) {
   const joinedSelect =
-    '*, policies(policy_number, agent_id), customers(name, customer_id), agent:profiles!commission_ledger_agent_id_fkey(name, sponsor_code), original_agent:profiles!commission_ledger_original_agent_id_fkey(name, sponsor_code)'
+    '*, policies(policy_number, agent_id, product_code), customers(name, customer_id), agent:profiles!commission_ledger_agent_id_fkey(name, sponsor_code), original_agent:profiles!commission_ledger_original_agent_id_fkey(name, sponsor_code)'
 
   const query = applyCommissionFilters(
     client.from('commission_ledger').select(joinedSelect).order('calculation_date', { ascending: false }),
@@ -37,7 +38,7 @@ export async function listCommissionLedger(filters = {}) {
     )
     const { data: rawData, error: rawErr } = await fallback
     if (rawErr) throw error
-    return (rawData || []).map(normalizeCommissionLedger)
+    return attachProductCodes((rawData || []).map(normalizeCommissionLedger))
   }
   return (data || []).map(normalizeCommissionLedger)
 }

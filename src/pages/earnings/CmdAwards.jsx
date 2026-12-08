@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import toast from 'react-hot-toast'
 import { useAuth } from '../../contexts/AuthContext'
@@ -174,7 +175,7 @@ export default function CmdAwards() {
       if (ledgerMonthFilter !== 'ALL' && `${c.year}-${c.month}` !== ledgerMonthFilter) return false
       if (ledgerSearch.trim()) {
         const q = ledgerSearch.trim().toLowerCase()
-        const hay = `${c.policyNumber} ${c.customerName} ${c.planCode} ${c.planType} installment #${c.installmentNumber}`.toLowerCase()
+        const hay = `${c.policyNumber} ${c.customerName} ${c.planCode} ${productLongLabel(c)} ${c.planType} installment #${c.installmentNumber}`.toLowerCase()
         if (!hay.includes(q)) return false
       }
       return true
@@ -638,7 +639,7 @@ export default function CmdAwards() {
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-1 pt-1.5 border-t border-navy-4/50 text-[11px] text-ink-2">
                       <span>
-                        {c.planCode} &middot; {c.planType === 'RD' ? `Installment #${c.installmentNumber}` : 'Single Deposit'}
+                        {productShortLabel(c)} &middot; {c.planType === 'RD' ? `Installment #${c.installmentNumber}` : 'Single Deposit'}
                       </span>
                       <span className="font-mono">{c.businessDate ? fmtDate(c.businessDate) : '—'}</span>
                     </div>
@@ -671,7 +672,7 @@ export default function CmdAwards() {
                         <td className="font-mono font-semibold text-gold">{c.policyNumber}</td>
                         <td className="text-ink-1">{c.customerName}</td>
                         <td><PlanTypeBadge type={c.planType} /></td>
-                        <td className="font-mono text-ink-2">{c.planCode} ({c.durationYears}Y)</td>
+                        <td className="font-mono text-ink-2" title={c.planCode}>{productShortLabel({ ...c, planCode: c.planCode, duration: c.durationYears })}</td>
                         <td className="text-ink-2 whitespace-nowrap">
                           {c.planType === 'RD' ? `Installment #${c.installmentNumber}` : 'Deposit Credited'}
                         </td>

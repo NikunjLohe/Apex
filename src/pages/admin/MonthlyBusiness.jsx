@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useEffect, useState, useMemo } from 'react'
 import { format, endOfMonth } from 'date-fns'
 import { paymentsAPI, policiesAPI, profilesAPI } from '../../lib/supabase'
@@ -82,6 +83,7 @@ function buildDetailItems(sortedPayments, planMaps, usersMap, fdSeenGlobal, pens
     const planId = plan.id || pay.policyId || pay.planId
     const baseItem = {
       id: pay.id,
+      productCode: plan.productCode || null,
       policyNumber,
       customerName,
       agentName,
@@ -652,7 +654,8 @@ export default function MonthlyBusiness() {
         'Sr. No.': idx + 1,
         'Policy Number': item.policyNumber,
         'Customer Name': item.customerName,
-        Plan: item.planCode,
+        Plan: productLongLabel(item),
+        'Plan Code': item.planCode,
         Term: item.term,
         'Selling Agent': item.agentName,
         'Business Date': fmtDate(item.businessDate),
@@ -1121,7 +1124,7 @@ export default function MonthlyBusiness() {
                               <td className="text-ink-2 font-mono text-[11px]">{idx + 1}</td>
                               <td className="font-mono text-gold font-semibold">{item.policyNumber}</td>
                               <td className="font-semibold text-ink-1">{item.customerName}</td>
-                              <td className="uppercase font-semibold text-ink-2">{item.planCode}</td>
+                              <td className="font-semibold text-ink-2" title={item.planCode}>{productShortLabel(item)}</td>
                               <td>{item.term}</td>
                               <td className="text-ink-2">{item.agentName}</td>
                               <td className="text-ink-2 font-mono">{fmtDate(item.businessDate)}</td>

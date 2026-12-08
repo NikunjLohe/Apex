@@ -6,6 +6,7 @@
 // team/agent isolation on every request.
 // ============================================================================
 import { supabase } from './client'
+import { attachProductCodes } from './policies'
 
 function normalizeEventItem(item) {
   if (!item) return null
@@ -107,7 +108,12 @@ export async function getAgentBusinessBreakdown({ agentId = null, month = null, 
     p_year: year ? Number(year) : null,
   })
   if (error) throw error
-  return normalizeAgentBusinessBreakdown(data)
+  const result = normalizeAgentBusinessBreakdown(data)
+  if (result) {
+    result.items = await attachProductCodes(result.items)
+    result.freshItems = await attachProductCodes(result.freshItems)
+  }
+  return result
 }
 
 /**
@@ -120,5 +126,7 @@ export async function getTeamBusinessBreakdown({ rootAgentId = null, month = nul
     p_year: year ? Number(year) : null,
   })
   if (error) throw error
-  return normalizeTeamBusinessBreakdown(data)
+  const result = normalizeTeamBusinessBreakdown(data)
+  if (result) result.items = await attachProductCodes(result.items)
+  return result
 }

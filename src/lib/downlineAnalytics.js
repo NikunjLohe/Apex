@@ -1,3 +1,4 @@
+import { productLongLabel } from '../data/products.js'
 // ============================================================================
 // APEX — Downline Business Analytics & Excel Export Engine
 // ============================================================================
@@ -590,6 +591,7 @@ export function buildBusinessDetailsSheetRows({ businessEvents = null, policiesL
         'Agent ID': ev.agentId || '—',
         'Agent Name': ev.agentName || '—',
         'Plan Type': cat,
+        Plan: productLongLabel(ev),
         'Plan Code': ev.planCode || cat,
         'Credit Event': cat === 'RD' ? `Installment #${ev.installmentNumber || 1}` : 'Deposit Credited',
         'Business Amount (₹)': Number(credit.toFixed(2)),
@@ -610,6 +612,7 @@ export function buildBusinessDetailsSheetRows({ businessEvents = null, policiesL
       'Agent ID': p.agentId || p.agent_id || '—',
       'Agent Name': p.agentName || p.profiles?.name || '—',
       'Plan Type': b.category || (b.isRD ? 'RD' : b.isPension ? 'PENS' : 'FD'),
+      Plan: productLongLabel(p),
       'Plan Code': p.planCode || p.plan_code || '—',
       'Business Amount (₹)': Number(b.businessAmount.toFixed(2)),
       'Total Paid / Collections (₹)': Number(b.collectionsAmount.toFixed(2)),

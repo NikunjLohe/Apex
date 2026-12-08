@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel, productName } from '../../data/products'
 import { useMemo, useState, useEffect } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { addMonths } from 'date-fns'
@@ -287,6 +288,7 @@ export default function CustomerDetail() {
         return {
           'Sr. No.': idx + 1,
           'Policy Number': p.policyNumber || p.policy_number,
+          'Plan': productLongLabel(p),
           'Plan Code': p.planCode || p.type,
           'Monthly Amount (₹)': Number(p.monthlyAmount ?? p.monthly_amount ?? 0),
           'Total Installments': total,
@@ -618,7 +620,7 @@ export default function CustomerDetail() {
                         <div className="flex items-center gap-2">
                           <span className="font-mono font-bold text-ink-1 text-sm">{p.policyNumber}</span>
                           <span className="text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20 px-2 py-0.5 rounded font-bold">
-                            {p.planCode || p.type}
+                            {productShortLabel(p)}
                           </span>
                         </div>
                         <p className="text-xs text-ink-2 mt-0.5">
@@ -724,7 +726,7 @@ export default function CustomerDetail() {
                   <option value="all">All RD Policies</option>
                   {rdPolicies.map(p => (
                     <option key={p.id} value={p.id}>
-                      {p.policyNumber} ({p.planCode || p.type})
+                      {p.policyNumber} ({productShortLabel(p)})
                     </option>
                   ))}
                 </select>
@@ -853,7 +855,7 @@ export default function CustomerDetail() {
                   <div>
                     <span className="text-ink-2">Schedule for: </span>
                     <strong className="text-ink-1 font-mono">{activeSelectedRDPolicy?.policyNumber}</strong>
-                    <span className="text-ink-2 ml-2">({activeSelectedRDPolicy?.planCode || activeSelectedRDPolicy?.type})</span>
+                    <span className="text-ink-2 ml-2">({activeSelectedRDPolicy ? productShortLabel(activeSelectedRDPolicy) : ''})</span>
                   </div>
                   <span className="text-ink-2">
                     Start Date: <strong className="text-ink-1 font-mono">{fmtDate(activeSelectedRDPolicy?.startDate || activeSelectedRDPolicy?.start_date)}</strong>
@@ -1007,7 +1009,7 @@ export default function CustomerDetail() {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <span className="font-mono text-xs font-semibold text-gold block truncate">{p.policyNumber || '—'}</span>
-                          <span className="font-semibold uppercase text-xs text-ink-1">{p.type} · {p.duration} {p.duration === 1 ? 'Year' : 'Years'}</span>
+                          <span className="font-semibold text-xs text-ink-1">{productLongLabel(p)}</span>
                         </div>
                         <StatusBadge status={p.status || 'active'} />
                       </div>
@@ -1040,7 +1042,7 @@ export default function CustomerDetail() {
                               {p.policyNumber || '—'}
                             </Link>
                           </td>
-                          <td className="font-semibold uppercase text-ink-1">{p.type}</td>
+                          <td className="font-semibold text-ink-1" title={p.type}>{productShortLabel(p)}</td>
                           <td className="font-semibold text-ink-1">
                             {p.monthlyAmount > 0 ? (
                               <span>{formatINR(p.monthlyAmount)} <span className="text-[9px] text-ink-2 font-normal">/mo</span></span>
@@ -1085,7 +1087,7 @@ export default function CustomerDetail() {
                     {p.startDate ? fmtDate(p.startDate) : '—'}
                   </span>
                   <span className="text-xs font-semibold text-ink-1">Policy #{p.policyNumber} Allocated</span>
-                  <p className="text-[11px] text-ink-2 mt-0.5">Linked {p.type} savings plan via Agent {p.agentName || '—'}.</p>
+                  <p className="text-[11px] text-ink-2 mt-0.5">Linked {productName(p)} savings plan via Agent {p.agentName || '—'}.</p>
                 </div>
               ))}
             </div>

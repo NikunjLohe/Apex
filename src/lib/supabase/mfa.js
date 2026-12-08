@@ -24,7 +24,7 @@ import {
   isFutureMfaPeriod,
 } from '../mfa'
 import { listProfiles } from './profiles'
-import { listPolicies } from './policies'
+import { listPolicies, attachProductCodes } from './policies'
 import { listPayments } from './payments'
 
 function isReadOnlyImpersonation() {
@@ -228,9 +228,9 @@ export async function getAgentMfaDashboardData({ agentProfile, month, year, auto
     const currentRecord =
       history.find((r) => r.month === targetMonth && r.year === targetYear) || null
 
-    const rawContribs = (contribRes.data || []).map(normalizeMfaContribution)
+    const rawContribs = await attachProductCodes((contribRes.data || []).map(normalizeMfaContribution))
     const allocations = cascadingReady
-      ? (cascadeRes.data || []).map(normalizeMfaCascadingAllocation)
+      ? await attachProductCodes((cascadeRes.data || []).map(normalizeMfaCascadingAllocation))
       : []
 
     const { selfByKey, cascadingIncoming, cascadingOutgoing } = splitAgentAllocations(allocations, agentId)
@@ -439,8 +439,8 @@ export async function listAdminMfaCycle({ month, year, autoSync = true }) {
 
     const profilesList = await listProfiles().catch(() => [])
     const records = (recRes.data || []).map(normalizeMfaRecord)
-    const contributions = (contribRes.data || []).map(normalizeMfaContribution)
-    const allocations = (cascadeRes.data || []).map(normalizeMfaCascadingAllocation)
+    const contributions = await attachProductCodes((contribRes.data || []).map(normalizeMfaContribution))
+    const allocations = await attachProductCodes((cascadeRes.data || []).map(normalizeMfaCascadingAllocation))
     const hierarchyIssues = (issuesRes.data || []).map(normalizeMfaHierarchyIssue)
     const { allocationsByPolicy, allocationsByContribution, allocationsByAgent } = groupAllocations(allocations)
 

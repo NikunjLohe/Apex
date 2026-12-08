@@ -1,3 +1,4 @@
+import { productsForPlan } from '../../data/products'
 import { useEffect, useState, useMemo } from 'react'
 import toast from 'react-hot-toast'
 import { masterDataAPI } from '../../lib/supabase'
@@ -620,6 +621,7 @@ export default function Settings() {
                       <th>Plan Code</th>
                       <th>Plan Name</th>
                       <th>Type</th>
+                      <th>Sold As</th>
                       <th>Duration</th>
                       <th>Status</th>
                       <th className="text-right">Actions</th>
@@ -631,6 +633,7 @@ export default function Settings() {
                         <td className="font-mono font-semibold text-ink-1 uppercase">{p.code}</td>
                         <td className="font-semibold text-ink-1">{p.name}</td>
                         <td className="font-bold text-gold-1 uppercase">{p.type || 'RD'}</td>
+                        <td className="text-ink-2 text-xs">{productsForPlan(p.type, p.code, p.duration).map(x => `${x.code}-${p.duration}Y`).join(', ') || '—'}</td>
                         <td className="text-ink-2">{p.duration} {p.duration === 1 ? 'Year' : 'Years'}</td>
                         <td>
                           <StatusBadge status={p.status || 'active'} />
@@ -710,7 +713,8 @@ export default function Settings() {
                 if (p.code === 'PENS') {
                   displayName = 'Pension (Legacy PENS)'
                 }
-                planOptionsMap.set(p.code, { code: p.code, name: displayName, duration: p.duration })
+                const soldAs = productsForPlan(p.type, p.code, p.duration).map(x => x.code).join(' / ')
+                planOptionsMap.set(p.code, { code: p.code, name: soldAs ? `${displayName} — used by ${soldAs}` : displayName, duration: p.duration })
               })
 
               // Fallback option guarantees if plans_master Firestore hasn't seeded yet

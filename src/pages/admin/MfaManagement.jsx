@@ -1,3 +1,4 @@
+import { productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import * as xlsx from 'xlsx'
 import toast from 'react-hot-toast'
@@ -712,7 +713,7 @@ export default function MfaManagement() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold text-gold text-sm">{trace.policyNumber}</span>
                         <span className="px-2 py-0.5 rounded bg-navy-3 border border-navy-4 font-mono text-[10px] font-bold text-ink-1">
-                          {trace.planCode}{trace.planType === 'RD' || String(trace.planCode || '').startsWith('RD') ? ` · Inst #${trace.installmentNumber || 1}` : ''} &middot; {trace.durationYears}Y ({trace.mfaPercentage}%)
+                          {productShortLabel(trace)}{trace.planType === 'RD' || String(trace.planCode || '').startsWith('RD') ? ` · Inst #${trace.installmentNumber || 1}` : ''} &middot; {trace.durationYears}Y ({trace.mfaPercentage}%)
                         </span>
                         <span className="text-[11px] font-mono text-ink-2">
                           {trace.businessDate ? fmtDate(trace.businessDate) : '—'}
@@ -952,7 +953,7 @@ export default function MfaManagement() {
                           <td className="font-mono font-bold text-gold">{c.policyNumber}</td>
                           <td className="font-semibold text-ink-1">{c.customerName || '—'}</td>
                           <td className="uppercase text-ink-2">
-                            {c.planCode}
+                            {productShortLabel(c)}
                             {(c.planType === 'RD' || String(c.planCode || '').startsWith('RD')) && (
                               <span className="ml-1 text-[10px] font-mono text-gold-tan">(#{c.installmentNumber || 1})</span>
                             )}

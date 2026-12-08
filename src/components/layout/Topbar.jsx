@@ -1,3 +1,4 @@
+import { productShortLabel } from '../../data/products'
 import { useState, useMemo } from 'react'
 import { format } from 'date-fns'
 import { Link } from 'react-router-dom'
@@ -99,7 +100,7 @@ export default function Topbar({ title, onMenu }) {
           results.push({
             id: p.id,
             title: `Policy: ${p.policyNumber}`,
-            subtitle: `Client: ${p.customerName || '—'} (${p.type || '—'})`,
+            subtitle: `Client: ${p.customerName || '—'} (${productShortLabel(p)})`,
             to: `/admin/policies/${p.id}`,
             type: 'policy'
           })

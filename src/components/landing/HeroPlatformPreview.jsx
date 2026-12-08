@@ -47,9 +47,9 @@ const PREVIEW_VIEWS = {
     ],
     ledgerTitle: 'Illustrative Monthly Policy Commission Entries',
     rows: [
-      { agent: 'RD-3Y Certificate', code: 'POL-SAMPLE-18', rank: 'Year 1 · Inst #1', type: 'Direct 7.0%', amount: '₹4,200', status: 'Paid' },
-      { agent: 'FD-5Y Deposit', code: 'POL-SAMPLE-24', rank: 'Team Lvl +1', type: 'Upline 2.0%', amount: '₹2,000', status: 'Paid' },
-      { agent: 'RD-2Y Certificate', code: 'POL-SAMPLE-31', rank: 'Year 1 · Inst #4', type: 'Direct 6.0%', amount: '₹1,800', status: 'Allocated' },
+      { agent: 'JJMWP-3Y Certificate', code: 'POL-SAMPLE-18', rank: 'Year 1 · Inst #1', type: 'Direct 7.0%', amount: '₹4,200', status: 'Paid' },
+      { agent: 'JJSD-5Y Deposit', code: 'POL-SAMPLE-24', rank: 'Team Lvl +1', type: 'Upline 2.0%', amount: '₹2,000', status: 'Paid' },
+      { agent: 'JJLP-2Y Certificate', code: 'POL-SAMPLE-31', rank: 'Year 1 · Inst #4', type: 'Direct 6.0%', amount: '₹1,800', status: 'Allocated' },
     ],
     ringPct: 65,
     ringLabel: 'MFA Achievement',

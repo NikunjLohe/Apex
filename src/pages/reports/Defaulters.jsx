@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import { policiesAPI } from '../../lib/supabase'
 import { useAuth } from '../../contexts/AuthContext'
@@ -89,7 +90,7 @@ export default function Defaulters() {
                 <div className="grid grid-cols-2 gap-2 text-xs pt-1.5 border-t border-navy-4/40">
                   <div><span className="text-[10px] uppercase text-ink-2 block">Due Date</span><span className="text-ink-1">{fmtDate(d.nextDueDate)}</span></div>
                   <div><span className="text-[10px] uppercase text-ink-2 block">Amount Due</span><span className="font-bold text-danger">{formatINR(d.amountDue)}</span></div>
-                  <div><span className="text-[10px] uppercase text-ink-2 block">Plan</span><span className="text-ink-1 uppercase">{d.type || d.planCode}</span></div>
+                  <div><span className="text-[10px] uppercase text-ink-2 block">Plan</span><span className="text-ink-1">{productShortLabel(d)}</span></div>
                   <div><span className="text-[10px] uppercase text-ink-2 block">Agent</span><span className="text-ink-1 truncate block">{d.agentName || '—'}</span></div>
                 </div>
                 <button
@@ -109,7 +110,7 @@ export default function Defaulters() {
                 {defaulters.map((d) => (
                   <tr key={d.id}>
                     <td className="font-medium text-ink-1">{d.customerName}<div className="font-mono text-[11px] text-gold">{d.customerAccount}</div></td>
-                    <td className="text-ink-2">{d.type || d.planCode}</td>
+                    <td className="text-ink-2" title={productLongLabel(d)}>{productShortLabel(d)}</td>
                     <td className="text-ink-2">{fmtDate(d.nextDueDate)}</td>
                     <td><span className="rounded-full bg-danger/10 px-2 py-0.5 text-xs font-bold text-danger">{d.daysOverdue}d</span></td>
                     <td className="font-semibold">{formatINR(d.amountDue)}</td>

@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useMemo, useState, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
@@ -487,6 +488,7 @@ export default function MyDownline() {
         ev.customerCode?.toLowerCase().includes(q) ||
         ev.agentName?.toLowerCase().includes(q) ||
         ev.planCode?.toLowerCase().includes(q) ||
+        productLongLabel(ev).toLowerCase().includes(q) ||
         ev.category?.toLowerCase().includes(q) ||
         `installment #${ev.installmentNumber || 1}`.includes(q)
       )
@@ -1508,7 +1510,7 @@ export default function MyDownline() {
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-navy-4/40 text-[11px] text-ink-2">
                       <span>
-                        {ev.category} &middot; {ev.planCode || ev.category} &middot;{' '}
+                        {ev.category} &middot; {productShortLabel(ev)} &middot;{' '}
                         {ev.category === 'RD' ? `Inst #${ev.installmentNumber || 1}` : 'Deposit'} &middot; {ev.agentName || '—'}
                       </span>
                       <StatusBadge status={ev.status || 'completed'} />
@@ -1562,7 +1564,7 @@ export default function MyDownline() {
                             </span>
                           </td>
                           <td className="font-mono text-ink-2">
-                            {ev.planCode || ev.category}
+                            {productShortLabel(ev)}
                           </td>
                           <td className="text-ink-2 whitespace-nowrap">
                             {isRD ? `Installment #${ev.installmentNumber || 1}` : 'Deposit Credited'}
@@ -1757,7 +1759,7 @@ export default function MyDownline() {
                             <td className="font-mono text-ink-2">{ev.businessDate ? fmtDate(ev.businessDate) : '—'}</td>
                             <td className="font-mono font-semibold text-gold">{ev.policyNumber || '—'}</td>
                             <td className="text-ink-1">{ev.customerName || '—'}</td>
-                            <td className="uppercase text-ink-2">{ev.planCode || ev.category}</td>
+                            <td className="text-ink-2">{productShortLabel(ev)}</td>
                             <td className="text-ink-2">{ev.category === 'RD' ? `Inst #${ev.installmentNumber || 1}` : 'Deposit'}</td>
                             <td className="text-right font-mono font-bold text-ink-1">{formatINR(ev.creditAmount)}</td>
                           </tr>

@@ -76,10 +76,23 @@ export async function createPolicy(payload) {
     next_due_date: payload.nextDueDate || null,
   }
 
-  const { data, error } = await supabase
+  if (payload.productCode) insertData.product_code = String(payload.productCode).toUpperCase()
+
+  let { data, error } = await supabase
     .from('policies')
     .insert([insertData])
     .select()
+
+  // If the product_code column has not been migrated yet, save the policy without it
+  // (the product then displays as the category default until the migration runs).
+  if (error && insertData.product_code && /product_code/i.test(`${error.message || ''} ${error.details || ''}`) && /column|schema cache/i.test(error.message || '')) {
+    if (!['JJMWP', 'JJSD', 'JJGLMP'].includes(insertData.product_code)) {
+      throw new Error(`${insertData.product_code} cannot be saved yet: the database migration 20261208_jj_product_codes.sql has not been run.`)
+    }
+    console.warn('[policies] product_code column missing; run migration 20261208_jj_product_codes.sql. Saving without product.')
+    delete insertData.product_code
+    ;({ data, error } = await supabase.from('policies').insert([insertData]).select())
+  }
 
   if (error) throw error
   return data && data.length > 0 ? normalizePolicy(data[0]) : null
@@ -105,3 +118,31 @@ export async function updatePolicy(id, updates) {
   return data && data.length > 0 ? normalizePolicy(data[0]) : null
 }
 
+
+/**
+ * Attach the JJ product code (policies.product_code) to ledger-style records
+ * (commission ledger, MFA / CMD contributions) that only carry a policyId.
+ * Display-only: on any failure the records are returned unchanged and the UI
+ * falls back to the category default product name.
+ */
+export async function attachProductCodes(records = []) {
+  const list = Array.isArray(records) ? records : []
+  const ids = [...new Set(list.map((r) => r?.policyId).filter(Boolean))]
+  if (ids.length === 0) return list
+  try {
+    const map = new Map()
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data, error } = await client
+        .from('policies')
+        .select('id, product_code')
+        .in('id', ids.slice(i, i + 200))
+      if (error) throw error
+      ;(data || []).forEach((p) => { if (p.product_code) map.set(p.id, p.product_code) })
+    }
+    if (map.size === 0) return list
+    return list.map((r) => (r && !r.productCode && map.has(r.policyId) ? { ...r, productCode: map.get(r.policyId) } : r))
+  } catch (err) {
+    console.warn('[policies] Could not load product codes:', err?.message || err)
+    return list
+  }
+}

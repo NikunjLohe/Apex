@@ -17,7 +17,7 @@ import {
   buildCmdMonthlyBreakdown,
 } from '../cmd'
 import { listProfiles } from './profiles'
-import { listPolicies } from './policies'
+import { listPolicies, attachProductCodes } from './policies'
 import { listPayments } from './payments'
 
 function isReadOnlyImpersonation() {
@@ -112,7 +112,7 @@ export async function computeAgentCmdBreakdown({ agentId = null, fyStartYear = n
 
   return {
     record: normalizeCmdRecord(data),
-    contributions: (data.items || []).map(normalizeCmdContribution).filter(Boolean),
+    contributions: await attachProductCodes((data.items || []).map(normalizeCmdContribution).filter(Boolean)),
     source: data.source || 'live_compute',
   }
 }
@@ -169,7 +169,7 @@ export async function getAgentCmdDashboardData({ agentProfile, fyStartYear, auto
 
     const history = (recordsRes.data || []).map(normalizeCmdRecord)
     let currentRecord = history.find((r) => r.fyStartYear === targetFy) || null
-    let contributions = (contribRes.data || []).map(normalizeCmdContribution)
+    let contributions = await attachProductCodes((contribRes.data || []).map(normalizeCmdContribution))
 
     // For historical/closed or future FYs without a persisted row, fetch read-only SQL breakdown (no DB writes!)
     if (!currentRecord) {
@@ -263,7 +263,7 @@ export async function listAdminCmdFinancialYear({ fyStartYear, autoSync = true }
     if (contribRes.error) throw contribRes.error
 
     const profMap = new Map((profiles || []).map((p) => [p.id, p]))
-    const rawContribs = (contribRes.data || []).map(normalizeCmdContribution)
+    const rawContribs = await attachProductCodes((contribRes.data || []).map(normalizeCmdContribution))
     const contribByAgent = {}
     rawContribs.forEach((c) => {
       if (!c?.agentId) return

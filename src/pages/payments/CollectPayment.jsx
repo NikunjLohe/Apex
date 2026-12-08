@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { format } from 'date-fns'
@@ -327,6 +328,7 @@ export default function CollectPayment() {
         agentSponsorCode: selectedAgent.sponsorCode,
         policyNumber: selectedPolicy.policyNumber,
         planCode: selectedPolicy.planCode || selectedPolicy.type,
+        productLabel: productLongLabel(selectedPolicy),
         amount: Number(amount),
         paidDate,
         paymentMode
@@ -448,7 +450,7 @@ export default function CollectPayment() {
               </div>
               <div className="flex justify-between border-b border-navy-4/50 pb-1">
                 <span className="text-ink-2">Plan Code:</span>
-                <span className="font-bold text-ink-1">{completedPayment.planCode}</span>
+                <span className="font-bold text-ink-1">{completedPayment.productLabel || completedPayment.planCode}</span>
               </div>
               <div className="flex justify-between border-b border-navy-4/50 pb-1">
                 <span className="text-ink-2">Collected Installment:</span>
@@ -810,7 +812,7 @@ export default function CollectPayment() {
                           <div className="flex items-center gap-2">
                             <span className="font-mono font-bold text-ink-1 text-sm">{p.policyNumber}</span>
                             <span className="text-[10px] bg-amber-500/10 text-amber-400 border border-amber-500/20 px-2 py-0.5 rounded font-bold">
-                              {p.planCode || p.type}
+                              {productShortLabel(p)}
                             </span>
                           </div>
                           <p className="text-xs text-gold-1 font-bold mt-1">
@@ -915,7 +917,7 @@ export default function CollectPayment() {
               <span className="text-[10px] text-ink-2 uppercase block">Policy / Plan</span>
               <span className="font-mono font-bold text-gold-1">{selectedPolicy.policyNumber}</span>
               <span className="block text-[10px] text-ink-2">
-                {selectedPolicy.planCode || selectedPolicy.type} &middot; Year {activeCommissionYear} of {policyTermYears}
+                {productLongLabel(selectedPolicy)} &middot; Year {activeCommissionYear} of {policyTermYears}
                 {expectedDirectRatePct !== null ? ` (${expectedDirectRatePct.toFixed(2)}% ${servicingAgentRankCode})` : ''}
               </span>
             </div>
@@ -1097,7 +1099,7 @@ export default function CollectPayment() {
                 </tr>
                 <tr className="border-b border-navy-4/50">
                   <td className="text-ink-2 font-semibold">Plan Code:</td>
-                  <td className="text-ink-1 font-semibold">{selectedPolicy.planCode || selectedPolicy.type}</td>
+                  <td className="text-ink-1 font-semibold">{productLongLabel(selectedPolicy)}</td>
                 </tr>
                 <tr className="border-b border-navy-4/50">
                   <td className="text-ink-2 font-semibold">Monthly Installment Amount:</td>

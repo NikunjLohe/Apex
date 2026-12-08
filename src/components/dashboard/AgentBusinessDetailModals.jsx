@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { businessAPI } from '../../lib/supabase'
@@ -83,7 +84,7 @@ function EventBreakdownRecords({ items = [], emptyMessage = 'No credited busines
                 </td>
                 <td className="font-mono font-semibold text-gold">{item.policyNumber || '—'}</td>
                 <td className="text-ink-1">{item.customerName || '—'}</td>
-                <td className="uppercase font-semibold text-ink-2">{item.planCode || '—'}</td>
+                <td className="font-semibold text-ink-2" title={item.planCode}>{productShortLabel(item)}</td>
                 <td><CategoryBadge category={item.category} /></td>
                 <td className="text-ink-2">
                   {item.category === 'RD'
@@ -126,7 +127,7 @@ function EventBreakdownRecords({ items = [], emptyMessage = 'No credited busines
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-navy-4/60 text-[11px] text-ink-2">
               <span>
-                <strong className="uppercase text-ink-1">{item.planCode || item.category}</strong>
+                <strong className="text-ink-1">{productShortLabel(item)}</strong>
                 {' · '}
                 {item.category === 'RD'
                   ? `Installment #${item.installmentNumber || 1}`
@@ -263,6 +264,7 @@ export function TotalBusinessDetailModal({
           it.policyNumber,
           it.customerName,
           it.planCode,
+          productLongLabel(it),
           it.category,
           `installment #${it.installmentNumber}`,
         ]

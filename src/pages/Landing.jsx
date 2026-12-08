@@ -260,7 +260,7 @@ export default function Landing() {
                   </div>
                   <div>
                     <p className="font-serif text-lg font-bold text-white sm:text-xl">3 Portfolios</p>
-                    <p className="mt-0.5 text-[11px] text-[#9AA8A2]">RD, FD &amp; Pension tracking</p>
+                    <p className="mt-0.5 text-[11px] text-[#9AA8A2]">JJ savings plans tracking</p>
                   </div>
                   <div>
                     <p className="font-serif text-lg font-bold text-[#E6C97A] sm:text-xl">MFA + Bills</p>

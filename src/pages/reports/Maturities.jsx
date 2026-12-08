@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import { addDays } from 'date-fns'
 import { policiesAPI } from '../../lib/supabase'
@@ -82,7 +83,7 @@ export default function Maturities() {
                   <StatusBadge status={p.status} />
                 </div>
                 <div className="flex items-center justify-between text-xs pt-1.5 border-t border-navy-4/40">
-                  <span className="text-ink-2">{p.type || p.planCode} · {fmtDate(p.maturityDate)}</span>
+                  <span className="text-ink-2">{productShortLabel(p)} · {fmtDate(p.maturityDate)}</span>
                   <span className="font-bold text-ink-1">{formatINR(p.maturityAmount || 0)}</span>
                 </div>
               </div>
@@ -95,7 +96,7 @@ export default function Maturities() {
                 {maturing.map((p) => (
                   <tr key={p.id}>
                     <td className="font-medium text-ink-1">{p.customerName}<div className="font-mono text-[11px] text-gold">{p.planAccountNumber || p.policyNumber}</div></td>
-                    <td className="text-ink-2">{p.type || p.planCode}</td>
+                    <td className="text-ink-2" title={productLongLabel(p)}>{productShortLabel(p)}</td>
                     <td className="text-ink-2">{fmtDate(p.maturityDate)}</td>
                     <td className="font-semibold">{formatINR(p.maturityAmount || 0)}</td>
                     <td><StatusBadge status={p.status} /></td>

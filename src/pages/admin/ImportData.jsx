@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from 'react'
+import { parseProductCode, getProduct, resolveInternalPlanCode, productLongLabel } from '../../data/products'
 import * as xlsx from 'xlsx'
 import { supabase, masterDataAPI, customersAPI, policiesAPI, paymentsAPI, profilesAPI, auditAPI } from '../../lib/supabase'
 import { useAuth } from '../../contexts/AuthContext'
@@ -261,7 +262,7 @@ export default function ImportData() {
           const address = String(row[activeMapping.address] || '').trim()
           const agentCode = String(row[activeMapping.agentCode] || '').trim().toLowerCase()
           const policyNo = String(row[activeMapping.policyNumber] || '').trim()
-          const planCode = String(row[activeMapping.planCode] || '').trim().toLowerCase()
+          let planCode = String(row[activeMapping.planCode] || '').trim().toLowerCase()
           const mAmount = Number(row[activeMapping.monthlyAmount]) || 0
           const tAmount = Number(row[activeMapping.totalAmount]) || 0
           const rawDate = row[activeMapping.startDate]
@@ -314,6 +315,25 @@ export default function ImportData() {
             return null
           }
           const rowPolicyYear = resolveRowPolicyYear()
+
+          // 3a. JJ product codes (e.g. JJLP-2Y, JJSD5Y, or JJLP + Policy Year column)
+          //     map onto the existing internal RD/FD/PENS plan code.
+          let productCode = null
+          const parsedProduct = parseProductCode(planCode)
+          if (parsedProduct) {
+            const product = getProduct(parsedProduct.productCode)
+            const years = parsedProduct.years || rowPolicyYear
+            if (!years) {
+              isValid = false
+              errors.push(`Tenure missing for ${product.code}. Use e.g. ${product.code}-${product.tenures[0]}Y or fill the Policy Year column.`)
+            } else if (!product.tenures.includes(Number(years))) {
+              isValid = false
+              errors.push(`${product.name} (${product.code}) is not available for ${years} year(s). Allowed: ${product.tenures.join(', ')} year(s).`)
+            } else {
+              productCode = product.code
+              planCode = resolveInternalPlanCode(product.code, years, plansMaster).toLowerCase()
+            }
+          }
 
           // 3. Plan Master check & Pension resolution
           let masterPlan = plansMaster.find(p => p.code.toLowerCase() === planCode || p.name.toLowerCase() === planCode)
@@ -393,6 +413,7 @@ export default function ImportData() {
             policyNumber: policyNo,
             planCode: resolvedPlanCode,
             planType: resolvedPlanType,
+            productCode,
             policyYear: pensYear || resolvedDuration,
             duration: resolvedDuration,
             monthlyAmount: mAmount,
@@ -484,6 +505,7 @@ export default function ImportData() {
           agentId: agentRef.id,
           planCode: row.planCode,
           planType: row.planType,
+          productCode: row.productCode || null,
           policyYear: row.policyYear || computed.years,
           installmentAmount: computed.monthlyAmount,
           fdAmount: computed.fdAmount,
@@ -775,7 +797,7 @@ export default function ImportData() {
                       )}
                     </td>
                     <td className="font-mono text-ink-1">{row.policyNumber || '—'}</td>
-                    <td className="font-semibold uppercase text-ink-2">{row.planCode}</td>
+                    <td className="font-semibold text-ink-2" title={row.planCode}>{productLongLabel(row)}</td>
                     <td className="text-ink-1">
                       {row.monthlyAmount > 0 ? (
                         <div>{formatINR(row.monthlyAmount)} <span className="text-[9px] text-ink-2 font-normal">/mo (RD)</span></div>

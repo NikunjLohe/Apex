@@ -44,6 +44,8 @@ export const customerSchema = z.object({
 export const planSchema = z
   .object({
     type: z.string().min(1, 'Select plan type'),
+    productCode: z.string().optional(),
+    tenureYears: z.coerce.number().optional(),
     monthlyAmount: z.coerce.number().optional(),
     fdAmount: z.coerce.number().optional(),
     paymentDate: z.coerce.number().min(1).max(28).optional(),

@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useEffect, useState, useMemo } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { payoutsAPI, profilesAPI, commissionsAPI, policiesAPI, customersAPI, masterDataAPI } from '../../lib/supabase'
@@ -541,7 +542,7 @@ export default function CommissionBill() {
                         <td className="py-2.5 px-3 font-mono font-bold text-slate-800 whitespace-nowrap">
                           {c.policyNumber || '—'}
                           <span className="block text-[9.5px] font-normal text-slate-500">
-                            {c.planCode || c.planType || ''} &middot; Y{c.policyYear || 1} &middot; Inst #{c.installmentNumber || 1}
+                            {productShortLabel(c)} &middot; Y{c.policyYear || 1} &middot; Inst #{c.installmentNumber || 1}
                           </span>
                         </td>
                         <td className="py-2.5 px-3">
@@ -590,7 +591,7 @@ export default function CommissionBill() {
                                 <span className="bg-white border border-slate-200 text-slate-800 px-2 py-0.5 rounded font-mono font-bold">{c.policyNumber || '—'}</span>
                                 <span className="text-slate-400 font-bold">&rarr;</span>
                                 <span className="font-bold text-slate-600">Product:</span>
-                                <span className="bg-white border border-slate-200 text-slate-800 px-2 py-0.5 rounded font-medium uppercase">{c.planCode || c.planType || '—'}</span>
+                                <span className="bg-white border border-slate-200 text-slate-800 px-2 py-0.5 rounded font-medium">{productLongLabel(c)}</span>
                               </div>
                               <div className={`grid grid-cols-1 ${levels.length > 1 ? 'md:grid-cols-2 print:grid-cols-2' : ''} gap-1.5`}>
                                 {levels.map((lvl) => {
@@ -751,7 +752,7 @@ export default function CommissionBill() {
                   <div><span className="text-gray-500 block">Policy Number</span><span className="font-bold text-gray-800 text-sm font-mono">{allocationPolicy.policyNumber || '—'}</span></div>
                   <div><span className="text-gray-500 block">Customer</span><span className="font-bold text-gray-800 text-sm">{allocationPolicy.customerName || '—'}</span></div>
                   <div><span className="text-gray-500 block">Business Volume</span><span className="font-bold text-gray-800 text-sm">{formatINR(allocationPolicy.businessAmount || 0)}</span></div>
-                  <div><span className="text-gray-500 block">Plan Code</span><span className="font-bold text-gray-800 uppercase text-sm font-mono">{allocationPolicy.planCode || allocationPolicy.planType || '—'}</span></div>
+                  <div><span className="text-gray-500 block">Plan Code</span><span className="font-bold text-gray-800 text-sm">{productLongLabel(allocationPolicy)}</span></div>
                   <div><span className="text-gray-500 block">Total Commission</span><span className="font-bold text-gold text-sm">{formatINR(totalModalComm)}</span></div>
                 </div>
                 <div>

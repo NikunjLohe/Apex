@@ -1,3 +1,4 @@
+import { productLongLabel } from '../../data/products'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { addMonths } from 'date-fns'
@@ -115,7 +116,7 @@ export default function Passbook() {
               </div>
             </div>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-sm w-full sm:w-auto">
-              <Row k="Plan" v={planTypeCode} />
+              <Row k="Plan" v={productLongLabel(plan)} />
               <Row k="Status" v={plan.status} />
               <Row k="Installment" v={isRD(planTypeCode) ? `${(plan.monthlyAmount || plan.installmentAmount) ? formatINR(plan.monthlyAmount || plan.installmentAmount) : '—'}/mo` : formatINR(plan.fdAmount)} />
               <Row k="Paid" v={`${plan.paidInstallments || 0}/${plan.totalInstallments || 1}`} />

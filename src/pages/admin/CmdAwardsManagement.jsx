@@ -1,3 +1,4 @@
+import { productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import * as xlsx from 'xlsx'
 import toast from 'react-hot-toast'
@@ -650,7 +651,7 @@ export default function CmdAwardsManagement() {
                           <tr key={c.id}>
                             <td className="font-mono text-ink-2">{c.businessDate ? fmtDate(c.businessDate) : '—'}</td>
                             <td className="font-mono text-gold">{c.policyNumber}</td>
-                            <td className="font-mono text-ink-2">{c.planCode} ({c.durationYears}Y)</td>
+                            <td className="font-mono text-ink-2" title={c.planCode}>{productShortLabel({ ...c, duration: c.durationYears })}</td>
                             <td className="text-ink-2">{c.planType === 'RD' ? `Inst #${c.installmentNumber}` : 'Deposit'}</td>
                             <td className="text-right font-mono text-ink-2">{formatINR(c.rawBusinessAmount)}</td>
                             <td className="text-center font-mono font-bold text-ink-1">{c.weightPercentage}%</td>

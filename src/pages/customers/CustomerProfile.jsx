@@ -1,3 +1,4 @@
+import { productLongLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import toast from 'react-hot-toast'
@@ -233,7 +234,7 @@ function PlansTab({ plans, loading, customerId, navigate, isViewingAs }) {
           <div key={p.id} className="card p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="font-semibold text-ink-1">{p.type}</p>
+                <p className="font-semibold text-ink-1" title={p.type}>{productLongLabel(p)}</p>
                 <p className="font-mono text-xs text-gold">{p.planAccountNumber}</p>
               </div>
               <StatusBadge status={p.status} />

@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel, productName } from '../../data/products'
 import { useState, useEffect, useMemo } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { policiesAPI, profilesAPI, commissionsAPI } from '../../lib/supabase'
@@ -81,7 +82,8 @@ export default function Policies() {
         p.customerName?.toLowerCase().includes(q) ||
         p.customerAccount?.toLowerCase().includes(q) ||
         p.agentName?.toLowerCase().includes(q) ||
-        p.type?.toLowerCase().includes(q)
+        p.type?.toLowerCase().includes(q) ||
+        productLongLabel(p).toLowerCase().includes(q)
       )
     })
   }, [policiesList, search])
@@ -180,7 +182,7 @@ export default function Policies() {
                     </div>
                     <div>
                       <span className="text-[10px] uppercase text-ink-2 block">Product / Term</span>
-                      <span className="text-ink-1 font-semibold uppercase">{p.type || p.planCode || '—'} · {p.duration}Y</span>
+                      <span className="text-ink-1 font-semibold" title={p.planCode || p.type}>{productLongLabel(p)}</span>
                     </div>
                     <div>
                       <span className="text-[10px] uppercase text-ink-2 block">Deposit</span>
@@ -248,7 +250,7 @@ export default function Policies() {
                         )}
                       </td>
                       <td className="text-ink-2 font-medium">{p.agentName || agentMap[p.agentId] || '—'}</td>
-                      <td className="text-ink-2 font-semibold uppercase">{p.type || p.planCode || '—'}</td>
+                      <td className="text-ink-2 font-semibold" title={p.planCode || p.type}>{productShortLabel(p)}<span className="block text-[10px] font-normal text-ink-2/70">{productName(p)}</span></td>
                       <td className="text-ink-2 font-medium">{p.duration} {p.duration === 1 ? 'Year' : 'Years'}</td>
                       <td className="font-semibold text-ink-1 whitespace-nowrap">
                         {isRDPlan ? (

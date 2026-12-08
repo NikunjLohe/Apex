@@ -14,6 +14,7 @@ import { SkeletonStats, SkeletonTable } from '../../components/ui/LoadingSkeleto
 import { IDoc, IUsers, ICash, ISettings, IAlert, ISearch } from '../../components/ui/icons'
 import { addYears } from 'date-fns'
 import { isPension, getPensionPolicyYear, planYears, getActivePolicyYear, getPolicyTermYears } from '../../data/compensation'
+import { productLongLabel, getProduct, getTenureYears, resolveCategory } from '../../data/products'
 import { useRanks } from '../../contexts/RanksContext'
 import { useAuth } from '../../contexts/AuthContext'
 import { usePermission } from '../../hooks/usePermission'
@@ -229,6 +230,17 @@ export default function PolicyDetail() {
           return
         }
         newAgentDoc = uFound
+      }
+
+      // A policy sold as a specific JJ product must keep a plan code that product allows
+      if (p.productCode) {
+        const product = getProduct(p.productCode)
+        const newYears = getTenureYears({ planCode: newPlanCode })
+        if (product && (resolveCategory(p.planType, newPlanCode) !== product.category || (newYears && !product.tenures.includes(newYears)))) {
+          toast.error(`${product.name} (${product.code}) only allows ${product.category} plans of ${product.tenures.join(' / ')} year(s). Plan code ${newPlanCode} is not valid for this policy.`, { id: loader })
+          setSaving(false)
+          return
+        }
       }
 
       // Construct Update payload for policy
@@ -679,10 +691,8 @@ export default function PolicyDetail() {
               <div className="space-y-3.5">
                 <div>
                   <span className="block text-[10px] text-ink-2">Plan Product</span>
-                  <span className="font-semibold text-ink-1 uppercase">
-                    {isPension(p.type, p.planType)
-                      ? (getPensionPolicyYear(p.type, p.policyYear || p.duration) ? `Pension ${getPensionPolicyYear(p.type, p.policyYear || p.duration)} Years (${p.type})` : 'Pension')
-                      : (p.type || p.planCode || '—')}
+                  <span className="font-semibold text-ink-1" title={`Internal plan code: ${p.type || p.planCode || '—'}`}>
+                    {productLongLabel(p)}
                   </span>
                 </div>
                 <div>

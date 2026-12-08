@@ -39,7 +39,7 @@ const CAPABILITIES = [
     title: 'Business & Policy Tracking',
     icon: IDoc,
     summary:
-      'Track Recurring Deposit (1Y–5Y), Fixed Deposit (1Y–5Y), and Pension certificates from enrollment through installments, due dates, defaulter follow-ups, and maturity.',
+      'Track JJ Monthly Wealth Plan, JJ Lakh Pati Plus, JJ Child Future Plan, JJ Smart Deposit and JJ Golden Life Monthly Plan certificates from enrollment through installments, due dates, defaulter follow-ups, and maturity.',
     highlights: [
       'Structured Customer CIF profiles linked to active policies',
       'Installment passbooks with printable receipt & PDF generation',
@@ -49,8 +49,8 @@ const CAPABILITIES = [
     previewData: {
       type: 'cards',
       items: [
-        { title: 'RD-3Y Certificate', badge: 'Year 2 · Active', detail: '₹5,000/mo · 14/36 paid', value: '₹1,80,000 Term' },
-        { title: 'FD-5Y Certificate', badge: 'Lump Sum', detail: 'Single deposit · Active', value: '₹1,00,000 Principal' },
+        { title: 'JJMWP-3Y Certificate', badge: 'Year 2 · Active', detail: '₹5,000/mo · 14/36 paid', value: '₹1,80,000 Term' },
+        { title: 'JJSD-5Y Certificate', badge: 'Lump Sum', detail: 'Single deposit · Active', value: '₹1,00,000 Principal' },
         { title: 'PENS-2Y Plan', badge: 'Active', detail: 'Maturity scheduled · Tracked', value: '₹75,000 Term' },
       ],
     },
@@ -128,7 +128,7 @@ const CAPABILITIES = [
     highlights: [
       'MTD collections and 6-month trajectory analytics',
       'CMD 80/20 multi-leg weighted volume qualification check',
-      'Monthly Business breakdown across RD, FD, and Pension portfolios',
+      'Monthly Business breakdown across all JJ plans (RD, FD and Pension)',
     ],
     previewHeader: 'Target & Bonus Tracking Modules',
     previewData: {

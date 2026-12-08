@@ -186,6 +186,7 @@ export function extractCanonicalBusinessEvents({
       customerCode: pol.customerAccount || pol.customers?.customer_id || '—',
       customerName: pay.customerName || pol.customerName || pol.customers?.name || '—',
       planCode: pol.planCode || pol.plan_code || pol.type || category,
+      productCode: pol.productCode || pol.product_code || null,
       category,
       installmentNumber,
       businessDate: period.dateStr,

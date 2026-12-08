@@ -8,6 +8,7 @@ import { masterDataAPI, customersAPI, policiesAPI, paymentsAPI, profilesAPI, aud
 import { computePlan } from '../lib/calc'
 import { generateAccountNumber, generatePlanAccountNumber } from '../lib/ids'
 import { formatINR, fmtDate } from '../utils/format'
+import { PRODUCT_LIST, getProduct, productLongLabel } from '../data/products'
 import { ISearch, IPlus, ICheck, IDoc, ICash, IUsers, IShield } from './ui/icons'
 
 export default function ManualOnboarding({ onComplete }) {
@@ -44,7 +45,12 @@ export default function ManualOnboarding({ onComplete }) {
   const [selectedAgent, setSelectedAgent] = useState(null)
 
   // Plan & Financial Fields
-  const [planCode, setPlanCode] = useState('RD1Y')
+  const [productCode, setProductCode] = useState('JJMWP')
+  const [tenureYears, setTenureYears] = useState(1)
+  const selectedProduct = getProduct(productCode) || PRODUCT_LIST[0]
+  const effectiveTenure = selectedProduct.tenures.includes(Number(tenureYears)) ? Number(tenureYears) : selectedProduct.tenures[0]
+  // Internal plan code stays in the existing compact style (RD3Y / FD3Y / PENS3Y)
+  const planCode = `${selectedProduct.category}${effectiveTenure}Y`
   const [monthlyAmount, setMonthlyAmount] = useState(1000)
   const [fdAmount, setFdAmount] = useState(10000)
   const [startDate, setStartDate] = useState(format(new Date(), 'yyyy-MM-dd'))
@@ -255,6 +261,7 @@ export default function ManualOnboarding({ onComplete }) {
         agentId: selectedAgent.id,
         planCode: planCode.toUpperCase(),
         planType: derivedPlanType,
+        productCode: selectedProduct.code,
         policyYear,
         installmentAmount: preview?.monthlyAmount || (isRDPlan ? baseAmount : 0),
         fdAmount: preview?.fdAmount || (!isRDPlan ? baseAmount : 0),
@@ -302,6 +309,7 @@ export default function ManualOnboarding({ onComplete }) {
         agent: selectedAgent,
         amount: initialAmount,
         planCode,
+        productCode: selectedProduct.code,
       })
 
       if (onComplete) onComplete()
@@ -361,7 +369,7 @@ export default function ManualOnboarding({ onComplete }) {
           <div>
             <span className="block text-[10px] text-ink-2 font-mono uppercase tracking-wider">Policy Number</span>
             <span className="text-gold-1 font-bold font-mono text-sm">{successResult.policy.policyNumber}</span>
-            <span className="block text-xs text-ink-2">{successResult.planCode}</span>
+            <span className="block text-xs text-ink-2">{productLongLabel({ planCode: successResult.planCode, productCode: successResult.productCode })}</span>
           </div>
           <div>
             <span className="block text-[10px] text-ink-2 font-mono uppercase tracking-wider">Initial Payment</span>
@@ -648,31 +656,27 @@ export default function ManualOnboarding({ onComplete }) {
           <div>
             <label className="block text-[11px] font-medium text-ink-2 mb-1">Plan / Product *</label>
             <select
-              value={planCode}
-              onChange={e => setPlanCode(e.target.value)}
+              value={selectedProduct.code}
+              onChange={e => {
+                const next = getProduct(e.target.value)
+                setProductCode(e.target.value)
+                if (next && !next.tenures.includes(Number(tenureYears))) setTenureYears(next.tenures[0])
+              }}
+              className="field w-full text-xs font-semibold"
+            >
+              {PRODUCT_LIST.map(p => (
+                <option key={p.code} value={p.code}>{p.name} ({p.code}) — {p.categoryLabel}</option>
+              ))}
+            </select>
+            <label className="block text-[11px] font-medium text-ink-2 mb-1 mt-3">Tenure *</label>
+            <select
+              value={effectiveTenure}
+              onChange={e => setTenureYears(Number(e.target.value))}
               className="field w-full font-mono text-xs font-semibold"
             >
-              <optgroup label="Recurring Deposit (RD)">
-                <option value="RD1Y">RD 1 Year (RD1Y)</option>
-                <option value="RD2Y">RD 2 Years (RD2Y)</option>
-                <option value="RD3Y">RD 3 Years (RD3Y)</option>
-                <option value="RD4Y">RD 4 Years (RD4Y)</option>
-                <option value="RD5Y">RD 5 Years (RD5Y)</option>
-              </optgroup>
-              <optgroup label="Fixed Deposit (FD)">
-                <option value="FD1Y">FD 1 Year (FD1Y)</option>
-                <option value="FD2Y">FD 2 Years (FD2Y)</option>
-                <option value="FD3Y">FD 3 Years (FD3Y)</option>
-                <option value="FD4Y">FD 4 Years (FD4Y)</option>
-                <option value="FD5Y">FD 5 Years (FD5Y)</option>
-              </optgroup>
-              <optgroup label="Pension Plans">
-                <option value="PENS1Y">Pension 1 Year (PENS1Y)</option>
-                <option value="PENS2Y">Pension 2 Years (PENS2Y)</option>
-                <option value="PENS3Y">Pension 3 Years (PENS3Y)</option>
-                <option value="PENS4Y">Pension 4 Years (PENS4Y)</option>
-                <option value="PENS5Y">Pension 5 Years (PENS5Y)</option>
-              </optgroup>
+              {selectedProduct.tenures.map(y => (
+                <option key={y} value={y}>{y} {y === 1 ? 'Year' : 'Years'}{selectedProduct.category === 'RD' ? ` (${y * 12} Months)` : ''} · {selectedProduct.code}-{y}Y</option>
+              ))}
             </select>
           </div>
 

@@ -1,3 +1,4 @@
+import { productLongLabel, productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import toast from 'react-hot-toast'
@@ -242,7 +243,7 @@ export default function MyEarnings() {
         id: ev.id,
         policyNumber: ev.policyNumber || '—',
         customerName: ev.customerName || '—',
-        planCode: ev.planCode || '—',
+        planCode: ev.planCode ? productShortLabel(ev) : '—',
         planType: ev.category === 'RD' ? `RD · #${ev.installmentNumber || 1}` : ev.category,
         startDate: ev.businessDate ? fmtDate(ev.businessDate) : '—',
         businessAmount: ev.creditAmount,
@@ -463,7 +464,7 @@ export default function MyEarnings() {
                       <tr key={p.id}>
                         <td className="font-mono text-gold font-semibold">{p.policyNumber || p.planAccountNumber}</td>
                         <td className="font-semibold text-ink-1">{p.customerName || '—'}</td>
-                        <td className="uppercase font-semibold text-ink-2">{p.type || p.planCode}</td>
+                        <td className="font-semibold text-ink-2" title={productLongLabel(p)}>{productShortLabel(p)}</td>
                         <td className="font-mono font-bold text-ink-1">
                           {isRD ? `${formatINR(p.monthlyAmount || p.installmentAmount)}/mo` : formatINR(p.fdAmount)}
                         </td>
@@ -770,7 +771,7 @@ export default function MyEarnings() {
                       <tr key={p.id}>
                         <td className="font-mono text-gold font-semibold">{p.policyNumber}</td>
                         <td className="font-semibold text-ink-1">{p.customerName}</td>
-                        <td className="uppercase font-semibold text-ink-2">{p.planCode}</td>
+                        <td className="font-semibold text-ink-2">{p.planCode}</td>
                         <td className="uppercase font-semibold text-ink-2">{p.planType}</td>
                         <td className="font-mono text-ink-2">{p.startDate}</td>
                         <td className="text-right font-mono font-semibold text-ink-1">{formatINR(p.businessAmount)}</td>
@@ -827,7 +828,7 @@ export default function MyEarnings() {
                       <p className="font-mono text-xs font-bold text-ink-1 truncate">{log.policyNumber || log.policyId || '—'}</p>
                       <p className="text-xs font-semibold text-ink-1 truncate">{log.customerName || '—'}</p>
                       <p className="text-[10px] font-mono text-gold-tan">
-                        {(log.planCode || log.planType || '—').toUpperCase()} · Y{log.policyYear || 1} · Inst #{log.installmentNumber || 1}
+                        {productShortLabel(log)} · Y{log.policyYear || 1} · Inst #{log.installmentNumber || 1}
                       </p>
                     </div>
                     <div className="text-right shrink-0">
@@ -871,7 +872,7 @@ export default function MyEarnings() {
                       <td className="font-mono text-ink-1 font-semibold">{log.policyNumber || log.policyId || '—'}</td>
                       <td className="font-semibold text-ink-1">{log.customerName || '—'}</td>
                       <td className="text-ink-2 font-semibold uppercase">
-                        <span>{log.planCode || log.planType || '—'}</span>
+                        <span>{productShortLabel(log)}</span>
                         <span className="block text-[10px] font-mono text-gold-tan font-normal">
                           Y{log.policyYear || 1} &middot; Inst #{log.installmentNumber || 1}
                         </span>
@@ -981,7 +982,7 @@ export default function MyEarnings() {
                     </div>
                     <div>
                       <span className="text-gray-500 block">Plan Code</span>
-                      <span className="font-bold text-gray-800 uppercase font-mono">{selectedComm.planCode || selectedComm.planType || '—'}</span>
+                      <span className="font-bold text-gray-800 font-mono">{productLongLabel(selectedComm)}</span>
                     </div>
                     <div>
                       <span className="text-gray-500 block">Commission Earned</span>

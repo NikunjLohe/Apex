@@ -1,3 +1,4 @@
+import { productLongLabel } from '../../data/products'
 import { useState, useMemo, useEffect } from 'react'
 import * as xlsx from 'xlsx'
 import { supabase, payoutsAPI, commissionsAPI, profilesAPI, policiesAPI, customersAPI, masterDataAPI } from '../../lib/supabase'
@@ -265,6 +266,7 @@ export default function Payouts() {
           'Customer Address': String(cust.address || '—'),
 
           'Policy Number': { v: String(c.policyNumber || plan.policyNumber || '—'), t: 's' },
+          Plan: productLongLabel({ ...plan, ...c, planCode: c.planCode || plan.type, productCode: c.productCode || plan.productCode }),
           'Plan Code': String(c.planCode || plan.type || '—'),
           'Plan Type': String(c.planType || plan.planType || '—'),
           'Policy Start Date': plan.startDate ? (plan.startDate.toDate ? plan.startDate.toDate().toISOString().split('T')[0] : String(plan.startDate).split('T')[0]) : '—',
@@ -309,6 +311,7 @@ export default function Payouts() {
           'Receiving Rank': String(`${c.receivingRank || ''} (${c.receivingRankCode || ''})`),
           'Policy Number': { v: String(c.policyNumber || '—'), t: 's' },
           'Customer Name': String(c.customerName || '—'),
+          Plan: productLongLabel(c),
           'Plan Code': String(c.planCode || '—'),
           'Plan Type': String(c.planType || '—'),
           'Policy Year': c.policyYear || 1,

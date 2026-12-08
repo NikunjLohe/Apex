@@ -14,6 +14,7 @@ import { useRanks } from '../../contexts/RanksContext'
 import { formatINR, fmtDate } from '../../utils/format'
 import EmptyState from '../../components/ui/EmptyState'
 import { SkeletonForm } from '../../components/ui/LoadingSkeleton'
+import { PRODUCT_LIST, getProduct, resolveInternalPlanCode, productLongLabel } from '../../data/products'
 
 export default function PlanEnroll() {
   const { id } = useParams()
@@ -69,10 +70,30 @@ export default function PlanEnroll() {
     return activePlans[0]?.code || 'RD-3Y'
   }, [activePlans])
 
-  const { register, handleSubmit, watch, formState: { errors } } = useForm({
+  const { register, handleSubmit, watch, setValue, formState: { errors } } = useForm({
     resolver: zodResolver(planSchema),
-    defaultValues: { type: defaultPlanCode, startDate: format(new Date(), 'yyyy-MM-dd'), paymentDate: 1 },
+    defaultValues: { productCode: 'JJMWP', tenureYears: 3, type: defaultPlanCode, startDate: format(new Date(), 'yyyy-MM-dd'), paymentDate: 1 },
   })
+
+  const productCode = watch('productCode')
+  const tenureYears = Number(watch('tenureYears'))
+  const selectedProduct = getProduct(productCode) || PRODUCT_LIST[0]
+
+  // Keep tenure within the product's allowed list
+  useEffect(() => {
+    if (!selectedProduct.tenures.includes(tenureYears)) {
+      setValue('tenureYears', selectedProduct.tenures.includes(3) ? 3 : selectedProduct.tenures[0])
+    }
+  }, [selectedProduct, tenureYears, setValue])
+
+  // Resolve the internal plan code (RD/FD/PENS + years) used by all calculations
+  useEffect(() => {
+    try {
+      setValue('type', resolveInternalPlanCode(selectedProduct.code, tenureYears, activePlans))
+    } catch {
+      // tenure is corrected by the effect above
+    }
+  }, [selectedProduct, tenureYears, activePlans, setValue])
 
   const type = watch('type')
   const monthlyAmount = watch('monthlyAmount')
@@ -113,6 +134,7 @@ export default function PlanEnroll() {
       const isPens = String(form.type).toUpperCase().startsWith('PENS') || selectedPlan?.type === 'PENS'
       const enrichedForm = {
         ...form,
+        policyYear: Number(form.tenureYears) || form.policyYear,
         planType: isPens ? 'PENS' : (selectedPlan?.type || (form.type.startsWith('RD') ? 'RD' : 'FD'))
       }
       const { planAccountNumber } = await createPlan({
@@ -140,18 +162,21 @@ export default function PlanEnroll() {
 
         <div className="card space-y-4 p-5">
           <div>
-            <label className="label">Plan Type *</label>
-            <select className="field text-xs" {...register('type')}>
-              <optgroup label="Recurring Deposit (RD)">
-                {activePlans.filter(p => (p.type || 'RD').toUpperCase() === 'RD').map((p) => <option key={p.code} value={p.code}>{p.code} — {p.name}</option>)}
-              </optgroup>
-              <optgroup label="Fixed Deposit (FD)">
-                {activePlans.filter(p => (p.type || '').toUpperCase() === 'FD' && !p.code.startsWith('PENS')).map((p) => <option key={p.code} value={p.code}>{p.code} — {p.name}</option>)}
-              </optgroup>
-              <optgroup label="Pension Plans">
-                {activePlans.filter(p => (p.type || '').toUpperCase() === 'PENS' || p.code.startsWith('PENS')).map((p) => <option key={p.code} value={p.code}>{p.code} — {p.name}</option>)}
-              </optgroup>
+            <label className="label">Plan *</label>
+            <select className="field text-xs" {...register('productCode')}>
+              {PRODUCT_LIST.map((p) => (
+                <option key={p.code} value={p.code}>{p.name} ({p.code}) — {p.categoryLabel}</option>
+              ))}
             </select>
+          </div>
+          <div>
+            <label className="label">Tenure *</label>
+            <select className="field text-xs" {...register('tenureYears')}>
+              {selectedProduct.tenures.map((y) => (
+                <option key={y} value={y}>{y} {y === 1 ? 'Year' : 'Years'}{selectedProduct.category === 'RD' ? ` (${y * 12} Months)` : ''}</option>
+              ))}
+            </select>
+            <input type="hidden" {...register('type')} />
             {errors.type && <p className="err">{errors.type.message}</p>}
           </div>
 
@@ -195,7 +220,7 @@ export default function PlanEnroll() {
           <h3 className="mb-4 text-sm font-bold uppercase tracking-wider text-gold">Plan Summary</h3>
           {preview ? (
             <dl className="space-y-2.5 text-sm">
-              <Row k="Type" v={`${rd ? 'RD' : 'FD'} - ${preview.years} Year`} />
+              <Row k="Plan" v={productLongLabel({ planCode: type, productCode: selectedProduct.code })} />
               {rd ? <Row k="Monthly" v={formatINR(monthlyAmount || 0)} /> : <Row k="Amount" v={formatINR(fdAmount || 0)} />}
               <Row k="Start" v={fmtDate(preview.startDate)} />
               <Row k="Maturity" v={fmtDate(preview.maturityDate)} />

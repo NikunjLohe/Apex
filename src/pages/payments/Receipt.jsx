@@ -1,3 +1,4 @@
+import { productLongLabel } from '../../data/products'
 import { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
@@ -103,7 +104,7 @@ export default function Receipt() {
           <Block rows={[
             ['Customer', customer?.name || '—'],
             ['Account No', customer?.accountNumber || customer?.customerId || '—'],
-            ['Plan', plan?.type || plan?.planCode || '—'],
+            ['Plan', plan ? productLongLabel(plan) : '—'],
             ['Plan Account', plan?.planAccountNumber || plan?.policyNumber || payment.planAccountNumber || '—'],
           ]} />
           <Divider />

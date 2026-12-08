@@ -1,3 +1,4 @@
+import { productShortLabel } from '../../data/products'
 import { useEffect, useMemo, useState } from 'react'
 import toast from 'react-hot-toast'
 import { useAuth } from '../../contexts/AuthContext'
@@ -525,7 +526,7 @@ export default function MyMfa() {
                         <td className="font-mono font-bold text-gold">{c.policyNumber}</td>
                         <td className="font-semibold text-ink-1">{c.customerName || '—'}</td>
                         <td className="uppercase font-semibold text-ink-2">
-                          {c.planCode || c.planType}
+                          {productShortLabel(c)}
                           {(c.planType === 'RD' || String(c.planCode || '').startsWith('RD')) && (
                             <span className="ml-1 text-[10px] font-mono text-gold-tan">(#{c.installmentNumber || 1})</span>
                           )}
@@ -563,7 +564,7 @@ export default function MyMfa() {
                         <span className="text-ink-1 font-semibold">{c.customerName || '—'}</span>
                       </div>
                       <span className="px-2 py-0.5 rounded bg-navy-3 border border-navy-4 font-mono text-[10px] font-bold text-gold-tan">
-                        {c.planCode}{(c.planType === 'RD' || String(c.planCode || '').startsWith('RD')) ? ` · Inst #${c.installmentNumber || 1}` : ''} &middot; {c.mfaPercentage}%
+                        {productShortLabel(c)}{(c.planType === 'RD' || String(c.planCode || '').startsWith('RD')) ? ` · Inst #${c.installmentNumber || 1}` : ''} &middot; {c.mfaPercentage}%
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 pt-1 border-t border-navy-4/50">

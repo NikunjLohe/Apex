@@ -1,3 +1,4 @@
+import { productShortLabel } from '../../data/products'
 import { useMemo, useState, useEffect } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
@@ -961,7 +962,7 @@ export default function MemberDetail() {
                           {p.customerAccount || p.customerId || p.customer_id || '—'}
                         </td>
                         <td>
-                          <span className="font-semibold uppercase text-ink-1">{p.planCode || p.plan_code || '—'}</span>
+                          <span className="font-semibold text-ink-1" title={p.planCode || p.plan_code}>{productShortLabel(p)}</span>
                           <span className="block text-[10px] text-ink-2">{b.isRD ? 'Recurring' : 'Fixed Deposit'}</span>
                         </td>
                         <td className="font-bold text-ink-1 font-mono">

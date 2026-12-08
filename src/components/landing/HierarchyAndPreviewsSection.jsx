@@ -9,7 +9,7 @@ const COMMISSION_SCENARIOS = {
   rd3y: {
     label: 'RD 3-Year Plan · Sample Inst #1',
     policyNo: 'DEMO-RD3Y-014',
-    planCode: 'RD3Y · Year 1',
+    planCode: 'JJMWP-3Y · Year 1',
     businessAmount: '₹20,000 Deposit',
     totalCommission: '₹2,160',
     recipientsCount: '4 Eligible Agents',
@@ -23,7 +23,7 @@ const COMMISSION_SCENARIOS = {
   fd5y: {
     label: 'FD 5-Year Plan · Sample Lump Sum',
     policyNo: 'DEMO-FD5Y-008',
-    planCode: 'FD5Y · Term Year 5',
+    planCode: 'JJSD-5Y · Term Year 5',
     businessAmount: '₹1,00,000 Deposit',
     totalCommission: '₹13,000',
     recipientsCount: '4 Eligible Agents',
@@ -163,7 +163,7 @@ export function OrganizationalStructureSection() {
             </div>
 
             <div className="mt-4 rounded-xl border border-[#BFA256]/30 bg-[#BFA256]/10 p-3 text-center text-xs font-semibold text-[#E6C97A]">
-              Customer CIF Profiles &amp; RD / FD / Pension Business Network
+              Customer CIF Profiles &amp; JJ Plans Business Network
             </div>
           </div>
 
@@ -296,8 +296,8 @@ export function CommissionVisibilitySection() {
 
               <div className="inline-flex rounded-lg border border-[#EBE6DC] bg-[#FAF8F5] p-0.5 text-xs">
                 {[
-                  { id: 'rd3y', label: 'RD-3Y Sample' },
-                  { id: 'fd5y', label: 'FD-5Y Sample' },
+                  { id: 'rd3y', label: 'JJMWP-3Y Sample' },
+                  { id: 'fd5y', label: 'JJSD-5Y Sample' },
                 ].map((opt) => (
                   <button
                     key={opt.id}
