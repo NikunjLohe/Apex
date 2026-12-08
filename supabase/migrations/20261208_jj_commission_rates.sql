@@ -20,8 +20,11 @@
 --   JJGLMP(PENS) : one rate on the deposit, by tenure 1–5 years.
 --
 -- Stored in commission_master under plan_code '<PRODUCT>-<N>Y' (e.g. JJMWP-3Y).
--- record_payment_and_commission now uses these rates for ranks 1–10; ranks
--- 11–18 keep reading their existing rates from the policy's own plan_code.
+-- Ranks 11–18 keep their CURRENT own share (read from the existing RD / FD /
+-- PENS rows of commission_master, which store each rank's own share) and are
+-- stacked on top of the rank-10 running total, so e.g. an SED above a full
+-- rank 1–10 chain still earns its 0.45%.
+-- record_payment_and_commission uses these <PRODUCT>-<N>Y rates when present.
 -- Existing policies (product_code NULL) use RD->JJMWP, FD->JJSD, PENS->JJGLMP.
 -- Already-recorded commission_ledger rows are NOT changed.
 -- Safe & idempotent: may be re-run.
@@ -81,6 +84,50 @@ SELECT
 FROM _mda_sheet s
 CROSS JOIN LATERAL generate_series(s.year_from, s.year_to) AS y
 CROSS JOIN LATERAL unnest(s.shares) WITH ORDINALITY AS u(share, rank_level);
+
+-- Ranks 11–18: current own share from the existing plan rows for the same
+-- category / tenure / policy year (preferring RD3Y, then RD-3Y, then RD),
+-- stacked on top of the new rank-10 running total.
+INSERT INTO _mda_rates (plan_code, policy_year, rank_level, rank_code, share_pct, commission_rate)
+SELECT t.plan_code,
+       t.policy_year,
+       o.rank_level,
+       (ARRAY['AO','AM','ADM','DM','SDM','CM','AGM','GM','ZM','ED','SED','MD','CMD','AVP','VP','SVP','EVP','MGD'])[o.rank_level],
+       o.commission_rate * 100,
+       t.rank10_total + SUM(o.commission_rate) OVER (PARTITION BY t.plan_code, t.policy_year ORDER BY o.rank_level)
+FROM (
+    SELECT r.plan_code,
+           r.policy_year,
+           r.commission_rate AS rank10_total,
+           CASE split_part(r.plan_code, '-', 1)
+               WHEN 'JJSD' THEN 'FD' WHEN 'JJGLMP' THEN 'PENS' ELSE 'RD' END AS cat,
+           substring(r.plan_code FROM '-([0-9]+)Y$')::INT AS term
+    FROM _mda_rates r
+    WHERE r.rank_level = 10
+) t
+CROSS JOIN LATERAL (
+    SELECT src.code, src.yr
+    FROM (
+        SELECT UPPER(BTRIM(cm.plan_code)) AS code,
+               cm.policy_year AS yr,
+               CASE UPPER(BTRIM(cm.plan_code))
+                   WHEN t.cat || t.term || 'Y'       THEN 1
+                   WHEN t.cat || '-' || t.term || 'Y' THEN 2
+                   WHEN t.cat                          THEN 3
+               END AS code_priority,
+               CASE WHEN cm.policy_year = t.policy_year THEN 1 ELSE 2 END AS year_priority
+        FROM public.commission_master cm
+        WHERE cm.rank_level BETWEEN 11 AND 18
+          AND UPPER(BTRIM(cm.plan_code)) IN (t.cat || t.term || 'Y', t.cat || '-' || t.term || 'Y', t.cat)
+          AND (cm.policy_year = t.policy_year OR cm.policy_year = 1)
+    ) src
+    ORDER BY src.code_priority, src.year_priority
+    LIMIT 1
+) best
+JOIN public.commission_master o
+  ON UPPER(BTRIM(o.plan_code)) = best.code
+ AND o.policy_year = best.yr
+ AND o.rank_level BETWEEN 11 AND 18;
 
 -- ----------------------------------------------------------------------------
 -- 2. Upsert into commission_master (rank_level written only if it is a normal column)
@@ -183,7 +230,7 @@ DECLARE
     v_reason TEXT;
     v_comm_entries_count INT := 0;
 
-    -- JJ product commission rates (ranks 1-10 from the MDA sheet; ranks 11-18 keep plan_code rates)
+    -- JJ product commission rates (<PRODUCT>-<N>Y rows; ranks 1-10 from the MDA sheet, 11-18 current shares)
     v_category TEXT;
     v_product TEXT;
     v_comm_code TEXT;
@@ -430,18 +477,10 @@ BEGIN
         ) INTO v_use_product_rates;
 
         IF v_use_product_rates THEN
-            SELECT COALESCE(SUM(s.commission_rate), 0) INTO v_max_pool
-            FROM (
-                SELECT commission_rate FROM public.commission_master
-                WHERE UPPER(TRIM(plan_code)) = v_comm_code
-                  AND policy_year = v_policy_year
-                  AND rank_level <= 10
-                UNION ALL
-                SELECT commission_rate FROM public.commission_master
-                WHERE UPPER(TRIM(plan_code)) = UPPER(TRIM(v_policy.plan_code))
-                  AND policy_year = v_old_policy_year
-                  AND rank_level > 10
-            ) s;
+            SELECT COALESCE(SUM(commission_rate), 0) INTO v_max_pool
+            FROM public.commission_master
+            WHERE UPPER(TRIM(plan_code)) = v_comm_code
+              AND policy_year = v_policy_year;
         ELSE
             v_policy_year := v_old_policy_year;
             SELECT COALESCE(SUM(commission_rate), 0) INTO v_max_pool
@@ -465,7 +504,7 @@ BEGIN
 
             IF v_curr_rank > v_highest_rank_paid THEN
                 v_rank_rate := 0;
-                IF v_use_product_rates AND v_curr_rank <= 10 THEN
+                IF v_use_product_rates THEN
                     SELECT commission_rate INTO v_rank_rate
                     FROM public.commission_master
                     WHERE UPPER(TRIM(plan_code)) = v_comm_code
@@ -561,5 +600,5 @@ SELECT plan_code, policy_year, rank_level, rank_code,
        ROUND((commission_rate - COALESCE(LAG(commission_rate) OVER (PARTITION BY plan_code, policy_year ORDER BY rank_level), 0)) * 100, 2) AS own_share_pct,
        ROUND(commission_rate * 100, 2) AS stored_running_total_pct
 FROM public.commission_master
-WHERE plan_code = 'JJMWP-1Y' AND policy_year = 1 AND rank_level <= 10
+WHERE plan_code = 'JJMWP-1Y' AND policy_year = 1
 ORDER BY rank_level;

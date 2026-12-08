@@ -251,13 +251,12 @@ export default function CollectPayment() {
   const expectedDirectRatePct = useMemo(() => {
     if (!selectedPolicy) return null
     const code = String(selectedPolicy.planCode || selectedPolicy.type || '').toUpperCase()
-    // Ranks 1–10 use the JJ product rate sheet (e.g. JJMWP-3Y); ranks 11–18 keep plan_code rates
+    // JJ product rate sheet (e.g. JJMWP-3Y) first, then the legacy plan_code rates
     const productKey = `${getProductForRecord(selectedPolicy).code}-${policyTermYears}Y`
-    const rankNum = Number(selectedAgent?.rank || 1)
-    const productRate = rankNum <= 10 ? commissionMaster?.[productKey]?.[activeCommissionYear]?.[servicingAgentRankCode] : undefined
+    const productRate = commissionMaster?.[productKey]?.[activeCommissionYear]?.[servicingAgentRankCode]
     const rate = productRate !== undefined ? productRate : commissionMaster?.[code]?.[activeCommissionYear]?.[servicingAgentRankCode]
     return rate !== undefined ? Number(rate) : null
-  }, [selectedPolicy, selectedAgent, policyTermYears, commissionMaster, activeCommissionYear, servicingAgentRankCode])
+  }, [selectedPolicy, policyTermYears, commissionMaster, activeCommissionYear, servicingAgentRankCode])
 
   // ───────────────────────────────────────────────────────────────────────────
   // STEP 4: Validate Installment Details Form
