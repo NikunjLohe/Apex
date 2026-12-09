@@ -51,6 +51,37 @@ export async function getPayout(id) {
 }
 
 /**
+ * listPayoutRewards()
+ * MFA / CMD rewards included in one or more payouts (payout_rewards table).
+ */
+export async function listPayoutRewards(filters = {}) {
+  let query = client.from('payout_rewards').select('*').order('created_at', { ascending: true })
+  if (filters.payoutId) query = query.eq('payout_id', filters.payoutId)
+  if (Array.isArray(filters.payoutIds) && filters.payoutIds.length > 0) query = query.in('payout_id', filters.payoutIds)
+  if (filters.agentId) query = query.eq('agent_id', filters.agentId)
+  const { data, error } = await query
+  if (error) {
+    // Table not installed yet (migration 20261209_payouts_with_mfa_cmd.sql) -> no rewards
+    if (/payout_rewards/i.test(error.message || '')) return []
+    throw error
+  }
+  return (data || []).map((r) => ({
+    id: r.id,
+    payoutId: r.payout_id,
+    agentId: r.agent_id,
+    rewardType: r.reward_type,
+    periodLabel: r.period_label,
+    periodMonth: r.period_month,
+    periodYear: r.period_year,
+    rankCode: r.rank_code,
+    targetAmount: Number(r.target_amount || 0),
+    achievedAmount: Number(r.achieved_amount || 0),
+    amount: Number(r.amount || 0),
+    createdAt: r.created_at,
+  }))
+}
+
+/**
  * generateMonthlyPayouts()
  * High-Risk Operation: Monthly payout consolidation via Supabase RPC.
  */

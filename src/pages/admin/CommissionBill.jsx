@@ -34,6 +34,7 @@ export default function CommissionBill() {
     commissionEarned: 0
   })
 
+  const [rewards, setRewards] = useState([])
   const [nextRankTeam, setNextRankTeam] = useState([])
   const [nextRankLoading, setNextRankLoading] = useState(false)
 
@@ -49,6 +50,7 @@ export default function CommissionBill() {
         const payout = await payoutsAPI.getPayout(id)
         if (payout) {
           setBill(payout)
+          payoutsAPI.listPayoutRewards({ payoutId: payout.id }).then(setRewards).catch(() => setRewards([]))
 
           const [agentProf, allProfiles, linkedComms, monthComms] = await Promise.all([
             payout.agentId ? profilesAPI.getProfile(payout.agentId) : null,
@@ -482,7 +484,12 @@ export default function CommissionBill() {
           <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr] print:grid-cols-[1fr_auto_1fr_auto_1fr_auto_1fr] items-stretch gap-2 print:gap-1.5">
             <div className="bg-blue-50/70 border border-blue-200 px-3 py-2.5 rounded-lg text-center flex flex-col justify-center">
               <span className="text-[10px] uppercase font-bold text-blue-700 block">Gross Commission</span>
-              <span className="text-sm print:text-[13px] font-extrabold text-blue-950 block mt-1 tabular-nums whitespace-nowrap">{formatINR(getPayoutGross(bill))}</span>
+              <span className="text-sm print:text-[13px] font-extrabold text-blue-950 block mt-1 tabular-nums whitespace-nowrap">{formatINR(bill.commissionAmount ?? getPayoutGross(bill))}</span>
+              {(Number(bill.mfaAmount || 0) + Number(bill.cmdAmount || 0)) > 0 && (
+                <span className="text-[10px] font-bold text-emerald-700 block mt-0.5 whitespace-nowrap">
+                  + Rewards {formatINR(Number(bill.mfaAmount || 0) + Number(bill.cmdAmount || 0))} (no deductions)
+                </span>
+              )}
             </div>
             <div className="hidden md:flex print:flex items-center justify-center text-slate-400 font-bold text-base px-0.5">&rarr;</div>
             <div className="flex md:hidden print:hidden items-center justify-center text-slate-400 font-bold text-sm">&darr;</div>
@@ -504,6 +511,47 @@ export default function CommissionBill() {
             </div>
           </div>
         </div>
+
+        {/* MFA / CMD Rewards */}
+        {(rewards.length > 0 || Number(bill.mfaAmount || 0) > 0 || Number(bill.cmdAmount || 0) > 0) && (
+          <div className="mb-6 print:mb-4 print-avoid-break">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2.5">MFA &amp; CMD Rewards in this Payout</h3>
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 border-b border-slate-200 text-slate-700">
+                    <th className="py-2.5 px-3 font-semibold">Reward</th>
+                    <th className="py-2.5 px-3 font-semibold">Period</th>
+                    <th className="py-2.5 px-3 font-semibold">Rank</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Target</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Achieved</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rewards.map(r => (
+                    <tr key={r.id} className="border-b border-slate-100">
+                      <td className="py-2 px-3 font-semibold text-slate-900">
+                        {r.rewardType === 'MFA' ? 'Monthly Field Allowance (MFA)' : 'CMD Annual Award'}
+                      </td>
+                      <td className="py-2 px-3 text-slate-700">{r.periodLabel}</td>
+                      <td className="py-2 px-3 text-slate-700">{r.rankCode || '—'}</td>
+                      <td className="py-2 px-3 text-right tabular-nums">{formatINR(r.targetAmount)}</td>
+                      <td className="py-2 px-3 text-right tabular-nums">{formatINR(r.achievedAmount)}</td>
+                      <td className="py-2 px-3 text-right font-bold text-emerald-800 tabular-nums">{formatINR(r.amount)}</td>
+                    </tr>
+                  ))}
+                  <tr className="bg-slate-50">
+                    <td colSpan={5} className="py-2 px-3 text-right text-[11px] text-slate-600">
+                      Commission {formatINR(bill.commissionAmount ?? 0)} &minus; TDS {formatINR(getPayoutTds(bill))} &minus; Admin {formatINR(getPayoutAdminCharge(bill))} + Rewards {formatINR(Number(bill.mfaAmount || 0) + Number(bill.cmdAmount || 0))} = Net Payable
+                    </td>
+                    <td className="py-2 px-3 text-right font-black text-emerald-950 tabular-nums">{formatINR(getPayoutNet(bill))}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* Commission Breakdown Table */}
         <div className="mb-6 print:mb-4">

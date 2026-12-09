@@ -288,7 +288,10 @@ export default function MyEarnings() {
         'Account Number': bank.accountNumber?.trim() || (hasBankDetails ? '—' : 'Bank Details Pending'),
         'IFSC Code': bank.ifscCode?.trim() || (hasBankDetails ? '—' : 'Bank Details Pending'),
         'Bank Branch': bank.branch?.trim() || (hasBankDetails ? '—' : 'Bank Details Pending'),
-        'Gross Commission (₹)': getPayoutGross(p),
+        'Life Business (₹)': p.lifeBusiness ?? '',
+        'Gross Commission (₹)': p.commissionAmount ?? getPayoutGross(p),
+        'MFA Reward (₹)': p.mfaAmount || 0,
+        'CMD Award (₹)': p.cmdAmount || 0,
         'TDS 5% (₹)': getPayoutTds(p),
         'Admin Charge 5% (₹)': getPayoutAdminCharge(p),
         'Other Deductions (₹)': p.otherDeductions || 0,
@@ -572,7 +575,11 @@ export default function MyEarnings() {
                 <div className="space-y-2">
                   <div>
                     <span className="text-[10px] text-ink-2 uppercase block">Gross Commission</span>
-                    <span className="text-sm font-bold text-ink-1">{formatINR(getPayoutGross(selectedPayout))}</span>
+                    <span className="text-sm font-bold text-ink-1">{formatINR(selectedPayout.commissionAmount ?? getPayoutGross(selectedPayout))}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-ink-2 uppercase block">MFA Reward</span>
+                    <span className="text-sm font-bold text-ok">{selectedPayout.mfaAmount > 0 ? `+${formatINR(selectedPayout.mfaAmount)}` : '—'}</span>
                   </div>
                   <div>
                     <span className="text-[10px] text-ink-2 uppercase block">TDS (5%)</span>
@@ -588,9 +595,19 @@ export default function MyEarnings() {
                     <span className="text-[10px] text-ink-2 uppercase block">Other Deductions</span>
                     <span className="text-sm font-bold text-ink-1">{formatINR(selectedPayout.otherDeductions || 0)}</span>
                   </div>
+                  <div>
+                    <span className="text-[10px] text-ink-2 uppercase block">CMD Award</span>
+                    <span className="text-sm font-bold text-ok">{selectedPayout.cmdAmount > 0 ? `+${formatINR(selectedPayout.cmdAmount)}` : '—'}</span>
+                  </div>
                 </div>
               </div>
 
+              {selectedPayout.lifeBusiness != null && (
+                <div className="flex justify-between items-center text-[11px] text-ink-2">
+                  <span>Your Life Business (as of this payout)</span>
+                  <span className="font-semibold text-ink-1">{formatINR(selectedPayout.lifeBusiness)}</span>
+                </div>
+              )}
               <div className="flex justify-between items-center border-t border-navy-4 pt-3">
                 <span className="text-sm font-bold text-ink-1 font-serif">Total Net Payable</span>
                 <span className="text-lg font-bold text-gold font-serif">{formatINR(getPayoutNet(selectedPayout))}</span>

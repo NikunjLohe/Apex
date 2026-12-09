@@ -184,7 +184,10 @@ export default function Payouts() {
         ['Total Policies', uniquePoliciesCount],
         ['Total Customers', uniqueCustomersCount],
         ['Total Commission Entries', totalEntries],
-        ['Total Gross Commission (₹)', totalGross],
+        ['Total Commission (₹)', totals.totalCommission ?? totalGross],
+        ['Total MFA Rewards (₹)', totals.totalMfa || 0],
+        ['Total CMD Awards (₹)', totals.totalCmd || 0],
+        ['Total Gross (₹)', totalGross],
         ['Total TDS 5% (₹)', totalTds],
         ['Total Admin Charge 5% (₹)', totalAdmin],
         ['Other Deductions (₹)', 0],
@@ -200,7 +203,11 @@ export default function Payouts() {
         'Agent Name': String(a.agentName || '—'),
         'Rank': String(a.rank || '—'),
         'Number of Policies / Entries': a.policiesCount,
+        'Life Business (₹)': a.lifeBusiness != null ? Number(Number(a.lifeBusiness).toFixed(2)) : '',
         'Gross Commission (₹)': Number(a.grossCommission.toFixed(2)),
+        'MFA Reward (₹)': Number((a.mfaReward || 0).toFixed(2)),
+        'CMD Award (₹)': Number((a.cmdAward || 0).toFixed(2)),
+        'Total Gross (₹)': Number((a.grossTotal ?? a.grossCommission).toFixed(2)),
         'TDS 5% (₹)': Number(a.tds.toFixed(2)),
         'Admin Charge 5% (₹)': Number(a.adminCharge.toFixed(2)),
         'Other Deductions (₹)': 0,
@@ -215,7 +222,11 @@ export default function Payouts() {
         'Agent Name': '',
         'Rank': '',
         'Number of Policies / Entries': totalEntries,
-        'Gross Commission (₹)': Number(totalGross.toFixed(2)),
+        'Life Business (₹)': '',
+        'Gross Commission (₹)': Number((totals.totalCommission ?? totalGross).toFixed(2)),
+        'MFA Reward (₹)': Number((totals.totalMfa || 0).toFixed(2)),
+        'CMD Award (₹)': Number((totals.totalCmd || 0).toFixed(2)),
+        'Total Gross (₹)': Number(totalGross.toFixed(2)),
         'TDS 5% (₹)': Number(totalTds.toFixed(2)),
         'Admin Charge 5% (₹)': Number(totalAdmin.toFixed(2)),
         'Other Deductions (₹)': 0,
@@ -353,7 +364,11 @@ export default function Payouts() {
         'Account Number': { v: String(a.accountNumber || 'Bank Details Pending'), t: 's' },
         'IFSC Code': { v: String(a.ifsc || 'Bank Details Pending'), t: 's' },
         'Bank Branch': String(a.branch || 'Bank Details Pending'),
+        'Life Business (₹)': a.lifeBusiness != null ? Number(Number(a.lifeBusiness).toFixed(2)) : '',
         'Gross Commission (₹)': Number(a.grossCommission.toFixed(2)),
+        'MFA Reward (₹)': Number((a.mfaReward || 0).toFixed(2)),
+        'CMD Award (₹)': Number((a.cmdAward || 0).toFixed(2)),
+        'Total Gross (₹)': Number((a.grossTotal ?? a.grossCommission).toFixed(2)),
         'TDS 5% (₹)': Number(a.tds.toFixed(2)),
         'Admin Charge 5% (₹)': Number(a.adminCharge.toFixed(2)),
         'Other Deductions (₹)': 0,
@@ -374,7 +389,11 @@ export default function Payouts() {
         'Account Number': '',
         'IFSC Code': '',
         'Bank Branch': '',
-        'Gross Commission (₹)': Number(totalGross.toFixed(2)),
+        'Life Business (₹)': '',
+        'Gross Commission (₹)': Number((totals.totalCommission ?? totalGross).toFixed(2)),
+        'MFA Reward (₹)': Number((totals.totalMfa || 0).toFixed(2)),
+        'CMD Award (₹)': Number((totals.totalCmd || 0).toFixed(2)),
+        'Total Gross (₹)': Number(totalGross.toFixed(2)),
         'TDS 5% (₹)': Number(totalTds.toFixed(2)),
         'Admin Charge 5% (₹)': Number(totalAdmin.toFixed(2)),
         'Other Deductions (₹)': 0,
@@ -425,7 +444,10 @@ export default function Payouts() {
       const skippedMsg = res?.skipped_below_threshold > 0
         ? ` · Held (< ₹100 min): ${res.skipped_below_threshold}`
         : ''
-      toast.success(`Payout Generation Complete! Created: ${res?.payouts_created || 0}${updatedMsg}${carryMsg}${skippedMsg}`, { id: toastId })
+      const rewardMsg = (res?.mfa_rewards_added || res?.cmd_awards_added)
+        ? ` · MFA rewards: ${res?.mfa_rewards_added || 0} · CMD awards: ${res?.cmd_awards_added || 0}`
+        : ''
+      toast.success(`Payout Generation Complete! Created: ${res?.payouts_created || 0}${updatedMsg}${carryMsg}${skippedMsg}${rewardMsg}`, { id: toastId })
       fetchPayouts()
     } catch (err) {
       console.error('Error generating payouts:', err)
@@ -541,7 +563,9 @@ export default function Payouts() {
                   <th>Agent Details</th>
                   <th>Bank Details</th>
                   <th>Entries</th>
-                  <th>Gross Comm</th>
+                  <th>Commission</th>
+                  <th>MFA Reward</th>
+                  <th>CMD Award</th>
                   <th className="text-red-400">TDS (5%)</th>
                   <th className="text-red-400">Admin (5%)</th>
                   <th className="text-gold">Net Payable</th>
@@ -562,6 +586,9 @@ export default function Payouts() {
                         <span className="text-[10px] text-ink-2 font-mono">
                           Code: {u.sponsorCode || p.agentCode || '—'} | PAN: {u.pan || u.panNumber || p.panNumber || '—'}
                         </span>
+                        {p.lifeBusiness != null && (
+                          <span className="block text-[10px] text-ink-2">Life Business: <span className="font-semibold text-ink-1">{formatINR(p.lifeBusiness)}</span></span>
+                        )}
                       </td>
                       <td>
                         {hasBankDetails ? (
@@ -577,7 +604,9 @@ export default function Payouts() {
                         )}
                       </td>
                       <td className="font-mono text-ink-1 font-bold">{p.policiesCount}</td>
-                      <td className="text-ink-1 font-semibold">{formatINR(getPayoutGross(p))}</td>
+                      <td className="text-ink-1 font-semibold">{formatINR(p.commissionAmount ?? getPayoutGross(p))}</td>
+                      <td className={p.mfaAmount > 0 ? 'text-ok font-semibold' : 'text-ink-2'}>{p.mfaAmount > 0 ? formatINR(p.mfaAmount) : '—'}</td>
+                      <td className={p.cmdAmount > 0 ? 'text-ok font-semibold' : 'text-ink-2'}>{p.cmdAmount > 0 ? formatINR(p.cmdAmount) : '—'}</td>
                       <td className="text-red-400 font-semibold">{formatINR(getPayoutTds(p))}</td>
                       <td className="text-red-400 font-semibold">{formatINR(getPayoutAdminCharge(p))}</td>
                       <td className="text-gold font-bold text-sm">{formatINR(getPayoutNet(p))}</td>

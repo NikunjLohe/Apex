@@ -133,6 +133,9 @@ export function buildPayoutExportData({
   // 3. Build agent summaries directly from payoutsList
   const agentSummaries = []
   let totalGross = 0
+  let totalCommission = 0
+  let totalMfa = 0
+  let totalCmd = 0
   let totalTds = 0
   let totalAdmin = 0
   let totalNet = 0
@@ -146,6 +149,9 @@ export function buildPayoutExportData({
     const pComms = commsByPayoutId.get(pDoc.id) || []
 
     const gross = round2(getPayoutGross(pDoc))
+    const mfaReward = round2(pDoc.mfaAmount || 0)
+    const cmdAward = round2(pDoc.cmdAmount || 0)
+    const commissionOnly = round2(pDoc.commissionAmount ?? (gross - mfaReward - cmdAward))
     const tds = round2(getPayoutTds(pDoc))
     const adminCharge = round2(getPayoutAdminCharge(pDoc))
     const net = round2(getPayoutNet(pDoc))
@@ -156,6 +162,9 @@ export function buildPayoutExportData({
     }).length
 
     totalGross += gross
+    totalCommission += commissionOnly
+    totalMfa += mfaReward
+    totalCmd += cmdAward
     totalTds += tds
     totalAdmin += adminCharge
     totalNet += net
@@ -179,7 +188,11 @@ export function buildPayoutExportData({
       branch: bank.branch?.trim() || (hasBankDetails ? '—' : 'Bank Details Pending'),
       policiesCount,
       carriedForwardCount,
-      grossCommission: gross,
+      grossCommission: commissionOnly,
+      mfaReward,
+      cmdAward,
+      grossTotal: gross,
+      lifeBusiness: pDoc.lifeBusiness ?? null,
       tds,
       adminCharge,
       otherDeductions: 0,
@@ -197,6 +210,9 @@ export function buildPayoutExportData({
     exportComms,
     totals: {
       totalGross: round2(totalGross),
+      totalCommission: round2(totalCommission),
+      totalMfa: round2(totalMfa),
+      totalCmd: round2(totalCmd),
       totalTds: round2(totalTds),
       totalAdmin: round2(totalAdmin),
       totalNet: round2(totalNet),
