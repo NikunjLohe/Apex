@@ -258,3 +258,38 @@ export async function reversePayment(paymentId, reason = 'Administrative Reversa
     inFlightPaymentOps.delete(lockKey)
   }
 }
+
+
+/**
+ * correctPolicyPayments()
+ * Admin-only: brings every completed payment of a policy to the policy's
+ * current amount via `correct_policy_payments_admin`. Commission not yet in a
+ * payout is recalculated; commission already in a payout gets a top-up row.
+ */
+export async function correctPolicyPayments(policyId, reason = 'Policy amount corrected') {
+  assertNotImpersonating('Payment correction')
+  await assertActiveSession()
+
+  const cleanPolicyId = String(policyId || '').trim()
+  if (!cleanPolicyId) throw new Error('Policy ID is required.')
+
+  const { data, error } = await supabase.rpc('correct_policy_payments_admin', {
+    p_policy_id: cleanPolicyId,
+    p_reason: String(reason || '').trim() || 'Policy amount corrected',
+  })
+
+  if (error) {
+    if (/correct_policy_payments_admin/i.test(error.message || '') && /function|schema cache/i.test(error.message || '')) {
+      throw new Error('Payment correction is not installed yet: run migration 20261209_payment_amount_correction.sql in Supabase.')
+    }
+    throw new Error(error.message || 'Payment correction failed.')
+  }
+
+  return {
+    paymentsCorrected: Number(data?.payments_corrected || 0),
+    recalculatedRows: Number(data?.commission_rows_recalculated || 0),
+    topupRows: Number(data?.commission_topup_rows || 0),
+    expectedAmount: Number(data?.expected_amount || 0),
+    details: data?.details || [],
+  }
+}

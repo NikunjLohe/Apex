@@ -6,6 +6,7 @@ import {
   profilesAPI,
   masterDataAPI,
   commissionsAPI,
+  paymentsAPI,
   auditAPI
 } from '../../lib/supabase'
 import { fmtDate, formatINR } from '../../utils/format'
@@ -14,7 +15,7 @@ import { SkeletonStats, SkeletonTable } from '../../components/ui/LoadingSkeleto
 import { IDoc, IUsers, ICash, ISettings, IAlert, ISearch } from '../../components/ui/icons'
 import { addYears } from 'date-fns'
 import { isPension, getPensionPolicyYear, planYears, getActivePolicyYear, getPolicyTermYears } from '../../data/compensation'
-import { productLongLabel, getProduct, getTenureYears, resolveCategory } from '../../data/products'
+import { productLongLabel, productShortLabel, getProduct, getTenureYears, resolveCategory } from '../../data/products'
 import { useRanks } from '../../contexts/RanksContext'
 import { useAuth } from '../../contexts/AuthContext'
 import { usePermission } from '../../hooks/usePermission'
@@ -23,7 +24,7 @@ import toast from 'react-hot-toast'
 
 export default function PolicyDetail() {
   const { id } = useParams()
-  const { user, profile } = useAuth()
+  const { user, profile, isViewingAs } = useAuth()
   const { can, CAP, isSuperAdmin } = usePermission()
   const canEdit = isSuperAdmin || can(CAP.ADMIN)
 
@@ -55,6 +56,15 @@ export default function PolicyDetail() {
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
 
+  // Recorded payments of this policy (for amount correction & reversal)
+  const [policyPayments, setPolicyPayments] = useState([])
+  const [syncPayments, setSyncPayments] = useState(true)
+  const [fixingPayments, setFixingPayments] = useState(false)
+  const [reversingPayment, setReversingPayment] = useState(null)
+  const [reverseReason, setReverseReason] = useState('')
+  const [reversing, setReversing] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+
   // Load Policy and related data from Supabase
   useEffect(() => {
     let cancelled = false
@@ -83,9 +93,13 @@ export default function PolicyDetail() {
         setBranchesList(bList || [])
 
         // Fetch commissions from ledger
-        const comms = await commissionsAPI.listCommissionLedger({ policyId: policyObj.id }).catch(() => [])
+        const [comms, pays] = await Promise.all([
+          commissionsAPI.listCommissionLedger({ policyId: policyObj.id }).catch(() => []),
+          paymentsAPI.listPayments({ policyId: policyObj.id }).catch(() => []),
+        ])
         if (!cancelled) {
           setLedgerData(comms || [])
+          setPolicyPayments(pays || [])
           setLoading(false)
         }
       } catch (err) {
@@ -96,7 +110,7 @@ export default function PolicyDetail() {
 
     loadData()
     return () => { cancelled = true }
-  }, [id])
+  }, [id, reloadKey])
 
   // Agent profile from usersList or joined profile
   const agent = useMemo(() => {
@@ -117,6 +131,77 @@ export default function PolicyDetail() {
   const hasUnpaidCommissions = useMemo(() => {
     return Boolean(ledgerData && ledgerData.some(c => c.status === 'unpaid' || c.status === 'generated' || c.status === 'allocated'))
   }, [ledgerData])
+
+  // Payment amount checks (policy amount vs recorded payments)
+  const isRDPolicy = useMemo(() => resolveCategory(p?.planType, p?.planCode || p?.type) === 'RD', [p])
+  const policyAmount = p ? Number(isRDPolicy ? (p.monthlyAmount || p.installmentAmount) : p.fdAmount) || 0 : 0
+  const completedPayments = useMemo(
+    () => (policyPayments || []).filter(x => String(x.status || '').toLowerCase() === 'completed'),
+    [policyPayments]
+  )
+  const mismatchedPayments = useMemo(
+    () => policyAmount > 0 ? completedPayments.filter(x => Math.abs(Number(x.amount || 0) - policyAmount) > 0.01) : [],
+    [completedPayments, policyAmount]
+  )
+  const latestCompletedPayment = useMemo(() => {
+    if (!completedPayments.length) return null
+    return [...completedPayments].sort((a, b) => Number(b.installmentNumber || 0) - Number(a.installmentNumber || 0))[0]
+  }, [completedPayments])
+
+  const runPaymentCorrection = async (why) => {
+    const res = await paymentsAPI.correctPolicyPayments(p.id, why)
+    try {
+      await auditAPI.logAuditEvent({
+        type: 'POLICY_PAYMENT_AMOUNT_CORRECTION',
+        action: 'CORRECT_POLICY_PAYMENTS',
+        performedBy: user?.id || null,
+        performedByEmail: user?.email || profile?.email || null,
+        targetUid: p.agentId || null,
+        reason: why,
+        newValues: { policyId: p.id, policyNumber: p.policyNumber, ...res },
+        success: true,
+      })
+    } catch (e) {
+      console.warn('Audit log warning:', e)
+    }
+    return res
+  }
+
+  const handleFixPayments = async () => {
+    if (!p || mismatchedPayments.length === 0) return
+    setFixingPayments(true)
+    const t = toast.loading('Correcting payments and commission...')
+    try {
+      const res = await runPaymentCorrection(`Payments corrected to policy amount ${formatINR(policyAmount)}`)
+      toast.success(`${res.paymentsCorrected} payment(s) corrected to ${formatINR(res.expectedAmount)}. Commission ${res.topupRows ? 'topped up' : 'recalculated'}.`, { id: t })
+      setReloadKey(k => k + 1)
+    } catch (err) {
+      toast.error(err.message || 'Payment correction failed.', { id: t })
+    } finally {
+      setFixingPayments(false)
+    }
+  }
+
+  const handleReversePayment = async () => {
+    if (!reversingPayment) return
+    if (reverseReason.trim().length < 3) {
+      toast.error('Please enter a reason (at least 3 characters).')
+      return
+    }
+    setReversing(true)
+    const t = toast.loading('Reversing payment...')
+    try {
+      await paymentsAPI.reversePayment(reversingPayment.id, reverseReason.trim())
+      toast.success('Payment reversed. You can now record it again from the Payment Engine.', { id: t })
+      setReversingPayment(null)
+      setReverseReason('')
+      setReloadKey(k => k + 1)
+    } catch (err) {
+      toast.error(err.message || 'Payment reversal failed.', { id: t })
+    } finally {
+      setReversing(false)
+    }
+  }
 
   // Pre-fill edit form when modal opens
   useEffect(() => {
@@ -324,7 +409,23 @@ export default function PolicyDetail() {
         agentName: newAgentDoc ? newAgentDoc.name : prev.agentName
       }))
 
-      toast.success('Policy record corrected successfully!', { id: loader })
+      const amountChanged = newMonthly !== (p.monthlyAmount || 0) || newTotal !== (p.fdAmount || 0)
+      if (amountChanged && syncPayments && completedPayments.length > 0) {
+        try {
+          const res = await runPaymentCorrection(reason.trim())
+          toast.success(
+            res.paymentsCorrected > 0
+              ? `Policy corrected. ${res.paymentsCorrected} payment(s) updated and commission ${res.topupRows ? 'topped up' : 'recalculated'}.`
+              : 'Policy record corrected successfully!',
+            { id: loader }
+          )
+        } catch (corrErr) {
+          toast.error(`Policy saved, but payments were not updated: ${corrErr.message}`, { id: loader, duration: 8000 })
+        }
+        setReloadKey(k => k + 1)
+      } else {
+        toast.success('Policy record corrected successfully!', { id: loader })
+      }
       setEditOpen(false)
     } catch (err) {
       console.error('Error saving policy correction:', err)
@@ -658,7 +759,7 @@ export default function PolicyDetail() {
                 <h1 className="font-serif text-xl sm:text-2xl font-bold text-ink-1 tracking-tight truncate">Policy #{p.policyNumber || '—'}</h1>
                 <StatusBadge status={p.status || 'active'} />
               </div>
-              <p className="text-xs text-ink-2 mt-0.5 font-mono">Product: {p.type || p.planCode || '—'}</p>
+              <p className="text-xs text-ink-2 mt-0.5 font-mono">Product: {productShortLabel(p)}</p>
             </div>
           </div>
           <div className="flex flex-wrap gap-2.5 items-center">
@@ -753,6 +854,85 @@ export default function PolicyDetail() {
               </div>
               <ICash size={24} className="text-gold-1/60" />
             </div>
+          </div>
+
+          {/* Payment amount mismatch warning */}
+          {mismatchedPayments.length > 0 && (
+            <div className="card p-4 border border-red-500/50 bg-red-950/20 text-xs space-y-2">
+              <div className="flex items-start gap-2">
+                <IAlert size={18} className="text-red-400 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold block text-red-300">Recorded payment does not match the policy amount</span>
+                  {mismatchedPayments.length} payment(s) recorded at {formatINR(mismatchedPayments[0].amount)} but the policy amount is {formatINR(policyAmount)}.
+                  Dashboard, MFA, CMD and commission still use the recorded amount.
+                </div>
+              </div>
+              {canEdit && !isViewingAs && (
+                <button
+                  type="button"
+                  disabled={fixingPayments}
+                  onClick={handleFixPayments}
+                  className="btn-gold py-1.5 px-3 text-xs font-bold uppercase tracking-wider disabled:opacity-50"
+                >
+                  {fixingPayments ? 'Correcting…' : `Update payment(s) to ${formatINR(policyAmount)} & fix commission`}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Recorded Payments */}
+          <div className="card p-4 sm:p-5 space-y-3">
+            <h3 className="text-sm font-bold uppercase tracking-wider text-gold-tan pb-1.5 border-b border-navy-4/50 flex items-center gap-2">
+              <ICash size={16} /> Recorded Payments ({policyPayments.length})
+            </h3>
+            {policyPayments.length === 0 ? (
+              <p className="text-xs text-ink-2">No payments recorded for this policy yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-[10px] uppercase tracking-wide text-ink-2">
+                      <th className="py-1.5 pr-3">Inst</th>
+                      <th className="py-1.5 pr-3">Receipt</th>
+                      <th className="py-1.5 pr-3">Paid On</th>
+                      <th className="py-1.5 pr-3 text-right">Amount</th>
+                      <th className="py-1.5 pr-3">Status</th>
+                      <th className="py-1.5 text-right"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...policyPayments]
+                      .sort((a, b) => Number(a.installmentNumber || 0) - Number(b.installmentNumber || 0))
+                      .map(pay => {
+                        const isReversed = String(pay.status || '').toLowerCase() === 'reversed'
+                        const isLatest = latestCompletedPayment && pay.id === latestCompletedPayment.id
+                        return (
+                          <tr key={pay.id} className="border-t border-navy-4/40">
+                            <td className="py-2 pr-3 font-mono">#{pay.installmentNumber || 1}</td>
+                            <td className="py-2 pr-3 font-mono text-ink-2">{pay.receiptNumber || '—'}</td>
+                            <td className="py-2 pr-3">{pay.paidDate ? fmtDate(pay.paidDate) : '—'}</td>
+                            <td className={`py-2 pr-3 text-right font-mono font-semibold ${!isReversed && Math.abs(Number(pay.amount || 0) - policyAmount) > 0.01 ? 'text-red-400' : 'text-ink-1'}`}>
+                              {formatINR(pay.amount || 0)}
+                            </td>
+                            <td className="py-2 pr-3"><StatusBadge status={isReversed ? 'reversed' : 'paid'} /></td>
+                            <td className="py-2 text-right">
+                              {canEdit && !isViewingAs && isLatest && (
+                                <button
+                                  type="button"
+                                  onClick={() => { setReversingPayment(pay); setReverseReason('') }}
+                                  className="text-red-400 hover:text-red-300 font-bold uppercase tracking-wider text-[10px]"
+                                >
+                                  Reverse
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {/* Commission Allocation Breakdown */}
@@ -1321,6 +1501,29 @@ export default function PolicyDetail() {
             </div>
           )}
 
+          {/* Recorded payments will follow the new amount */}
+          {(() => {
+            const newAmt = isRDPolicy ? Number(editForm.monthlyAmount) || 0 : Number(editForm.totalAmount) || 0
+            const amountEdited = newAmt > 0 && Math.abs(newAmt - policyAmount) > 0.01
+            if (!amountEdited || completedPayments.length === 0) return null
+            return (
+              <label className="p-3 bg-gold/10 border border-gold/30 rounded text-gold-tan flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={syncPayments}
+                  onChange={e => setSyncPayments(e.target.checked)}
+                />
+                <span>
+                  <span className="font-bold block text-gold">Also update the recorded payment(s) and commission</span>
+                  {completedPayments.length} payment(s) recorded at {formatINR(completedPayments[0].amount)} will be changed to {formatINR(newAmt)}.
+                  Commission not yet in a payout is recalculated; commission already in a payout gets a top-up for the difference.
+                  Dashboard, MFA and CMD update automatically.
+                </span>
+              </label>
+            )
+          })()}
+
           {/* Mandatory Correction Reason */}
           <div>
             <label className="label text-gold font-bold">
@@ -1335,6 +1538,40 @@ export default function PolicyDetail() {
             />
           </div>
         </div>
+      </ConfirmDialog>
+
+      {/* Reverse Payment Modal (all plan types) */}
+      <ConfirmDialog
+        open={Boolean(reversingPayment)}
+        title="Reverse Payment"
+        confirmLabel="Reverse Payment"
+        cancelLabel="Cancel"
+        loading={reversing}
+        confirmDisabled={reverseReason.trim().length < 3}
+        onConfirm={handleReversePayment}
+        onClose={() => !reversing && setReversingPayment(null)}
+      >
+        {reversingPayment && (
+          <div className="space-y-3 text-xs mt-3">
+            <p className="text-ink-2">
+              Installment <span className="font-mono font-bold text-ink-1">#{reversingPayment.installmentNumber || 1}</span> of{' '}
+              <span className="font-bold text-ink-1">{formatINR(reversingPayment.amount || 0)}</span>
+              {reversingPayment.receiptNumber ? <> (receipt <span className="font-mono">{reversingPayment.receiptNumber}</span>)</> : null} will be marked
+              as reversed and its commission removed. You can then record it again from the Payment Engine.
+              This is refused if its commission is already in a payout.
+            </p>
+            <div>
+              <label className="label text-gold font-bold">Reason <span className="text-red-400">*</span></label>
+              <input
+                type="text"
+                className="field"
+                placeholder="e.g. Wrong amount entered"
+                value={reverseReason}
+                onChange={e => setReverseReason(e.target.value)}
+              />
+            </div>
+          </div>
+        )}
       </ConfirmDialog>
     </div>
   )
