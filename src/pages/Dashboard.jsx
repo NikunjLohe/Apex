@@ -76,28 +76,35 @@ function SuperAdminDashboard() {
     const now = new Date()
     const month0 = startOfMonth(now)
 
-    // Total business volume = sum of (12 * monthlyAmount for RD, or fdAmount / totalPaid for FD/Pension)
-    const totalBusiness = (policies || []).reduce((sum, p) => {
-      const isRD = String(p.planType || p.type || '').toUpperCase() === 'RD' || String(p.planCode || '').toUpperCase().startsWith('RD')
-      const amt = isRD ? ((Number(p.monthlyAmount) || 0) * 12) : (Number(p.fdAmount) || Number(p.totalPaid) || 0)
-      return sum + amt
-    }, 0)
+    // Business = actual money received: every completed RD installment plus
+    // every FD / Pension deposit (same basis as MFA, CMD, downline & payouts).
+    const completedPayments = (payments || []).filter(p => String(p.status || 'completed').toLowerCase() === 'completed')
+    const totalBusiness = completedPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
 
-    // Monthly business = sum of payments collected this month
-    const monthlyBusiness = (payments || []).filter(p => toDate(p.paidDate) >= month0).reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    // Monthly business = completed payments received this month
+    const monthlyBusiness = completedPayments.filter(p => toDate(p.paidDate) >= month0).reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
 
-    // Total commissions
-    const totalCommission = (commissions || []).reduce((sum, c) => sum + (Number(c.amount) || 0), 0)
+    // Commissions: paid (in paid payouts) vs pending (unpaid / allocated to a payout not yet paid)
+    const totalCommission = (commissions || [])
+      .filter(c => String(c.status || '').toLowerCase() === 'paid')
+      .reduce((sum, c) => sum + (Number(c.amount) || 0), 0)
+    const pendingCommission = (commissions || [])
+      .filter(c => ['unpaid', 'allocated'].includes(String(c.status || '').toLowerCase()))
+      .reduce((sum, c) => sum + (Number(c.amount) || 0), 0)
 
     const activeAgents = (profiles || []).filter(p => p.status === 'active' && p.role !== 'admin' && !p.isSuperAdmin).length
     const activePlans = (policies || []).filter(p => p.status === 'active').length
+
+    // Business per policy (for branch / plan-type charts)
+    const policyById = new Map((policies || []).map(p => [p.id, p]))
+    const isRDPolicy = (p) => String(p?.planType || p?.type || '').toUpperCase() === 'RD' || String(p?.planCode || '').toUpperCase().startsWith('RD')
 
     // Monthly Business Growth data (past 6 months)
     const growthData = Array.from({ length: 6 }, (_, i) => {
       const d = subMonths(now, 5 - i)
       const start = startOfMonth(d)
       const nextM = startOfMonth(subMonths(d, -1))
-      const monthBiz = (payments || [])
+      const monthBiz = completedPayments
         .filter(p => { const pd = toDate(p.paidDate); return pd && pd >= start && pd < nextM })
         .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
       return {
@@ -110,15 +117,14 @@ function SuperAdminDashboard() {
     let branchPerformance = []
     if (branches && branches.length > 0) {
       branchPerformance = branches.map(b => {
-        const sales = (policies || []).filter(p => p.branchId === b.id).reduce((sum, p) => {
-          const isRD = String(p.planType || '').toUpperCase() === 'RD' || String(p.planCode || '').toUpperCase().startsWith('RD')
-          return sum + (isRD ? ((Number(p.monthlyAmount) || 0) * 12) : (Number(p.fdAmount) || Number(p.totalPaid) || 0))
-        }, 0)
+        const sales = completedPayments
+          .filter(pay => (pay.branchId || policyById.get(pay.policyId)?.branchId) === b.id)
+          .reduce((sum, pay) => sum + (Number(pay.amount) || 0), 0)
         return { name: b.name || b.code, Sales: sales }
       })
     } else {
-      const rdTotal = (policies || []).filter(p => String(p.planType || p.planCode || '').toUpperCase().includes('RD')).reduce((sum, p) => sum + ((Number(p.monthlyAmount) || 0) * 12), 0)
-      const fdTotal = (policies || []).filter(p => !String(p.planType || p.planCode || '').toUpperCase().includes('RD')).reduce((sum, p) => sum + (Number(p.fdAmount) || Number(p.totalPaid) || 0), 0)
+      const rdTotal = completedPayments.filter(pay => isRDPolicy(policyById.get(pay.policyId))).reduce((sum, pay) => sum + (Number(pay.amount) || 0), 0)
+      const fdTotal = totalBusiness - rdTotal
       branchPerformance = [
         { name: 'Head Office', Sales: totalBusiness },
         { name: 'RD Plans', Sales: rdTotal },
@@ -130,6 +136,7 @@ function SuperAdminDashboard() {
       totalBusiness,
       monthlyBusiness,
       totalCommission,
+      pendingCommission,
       activeAgents,
       activePlans,
       promotionsCount: 0,
@@ -151,7 +158,7 @@ function SuperAdminDashboard() {
   const cards = [
     { type: 'total-business',    label: 'Total Business Volume',  value: formatINR(stats.totalBusiness),   icon: <ITrophy size={19} />, borderLeftClass: 'border-l-[4.5px] border-l-[#A3906B]', iconBgClass: 'bg-[#F9F7F3] border-[#EDE9E0] text-[#A3906B]', badge: 'LIFETIME', link: '/admin/all-reports?tab=business' },
     { type: 'monthly-business',  label: 'MTD Monthly Business',   value: formatINR(stats.monthlyBusiness), icon: <ICash size={19} />,   borderLeftClass: 'border-l-[4.5px] border-l-[#8FA382]', iconBgClass: 'bg-[#F4F6F2] border-[#E8ECE5] text-[#7A8E6E]', badge: 'THIS MONTH', link: `/admin/all-reports?tab=business&from=${mtdFrom}` },
-    { type: 'total-commissions', label: 'Total Paid Commissions', value: formatINR(stats.totalCommission), icon: <ICash size={19} />,   borderLeftClass: 'border-l-[4.5px] border-l-[#D29E6B]', iconBgClass: 'bg-[#FAF6F2] border-[#F2ECE5] text-[#BF8955]', badge: 'COMMISSIONS', link: '/admin/all-reports?tab=payouts&status=paid' },
+    { type: 'total-commissions', label: 'Total Paid Commissions', value: formatINR(stats.totalCommission), sub: `Pending (not yet paid): ${formatINR(stats.pendingCommission)}`, icon: <ICash size={19} />,   borderLeftClass: 'border-l-[4.5px] border-l-[#D29E6B]', iconBgClass: 'bg-[#FAF6F2] border-[#F2ECE5] text-[#BF8955]', badge: 'COMMISSIONS', link: '/admin/all-reports?tab=payouts&status=paid' },
   ]
 
   return (
@@ -179,6 +186,7 @@ function SuperAdminDashboard() {
                 </div>
                 <p className="mt-4 text-xs font-semibold text-ink-2 tracking-wide">{c.label}</p>
                 <p className="text-2xl font-bold font-serif text-ink-1 mt-1 leading-none">{c.value}</p>
+                {c.sub && <p className="text-[11px] text-ink-2 mt-1.5">{c.sub}</p>}
               </div>
             </Link>
           </motion.div>

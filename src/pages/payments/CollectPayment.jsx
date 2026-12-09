@@ -822,7 +822,7 @@ export default function CollectPayment() {
                             Monthly: {formatINR(monthlyAmt)}
                           </p>
                         </div>
-                        <StatusBadge status={isFullyPaid ? 'matured' : (p.status || 'active')} />
+                        <StatusBadge status={isFullyPaid ? (total > 1 ? 'matured' : 'paid') : (p.status || 'active')} />
                       </div>
 
                       <div className="grid grid-cols-3 gap-2 text-[11px] font-mono mt-3 pt-2.5 border-t border-navy-4/50">
